@@ -1,0 +1,30 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+project.lock.json
+
+# NuGet
+*.nupkg
+*.snupkg
+
+# VS
+.vs/
+launchSettings.json
+
+# Rider
+.idea/
+
+# Build results
+TestResults/
+
+# Publish output (keep the folder via .gitkeep)
+Publish/*
+!Publish/.gitkeep
+
+# Temp
+tmp/
