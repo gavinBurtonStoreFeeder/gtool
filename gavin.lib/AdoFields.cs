@@ -4,7 +4,15 @@ namespace Gavin.Lib;
 /// <param name="RefName">The ADO field reference name to read or patch.</param>
 /// <param name="Label">What the field is actually called in the StoreFeeder Classic UI.</param>
 /// <param name="Warning">Set when RefName lies about the field's purpose.</param>
-public sealed record AdoField(string Key, string RefName, string Label, string? Warning = null);
+/// <param name="ExpectedFormat">The format the ADO field itself holds, which decides whether content is converted before upload.</param>
+public sealed record AdoField(string Key, string RefName, string Label, string? Warning = null, ExpectedFormat ExpectedFormat = ExpectedFormat.Html);
+
+public enum ExpectedFormat
+{
+    Html = 1,
+    PlainText,
+    MarkDown,
+}
 
 /// Single source of truth for the StoreFeeder Classic work item fields, shared by every
 /// gavin plugin that reads or writes them. PBI, Bug and Feature each get their own fully
@@ -17,6 +25,18 @@ public static class AdoFields
     /// PBI / story fields.
     public static class Pbi
     {
+        public static readonly AdoField Title = new(
+            "title",
+            "System.Title",
+            "Title",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
+        public static readonly AdoField AssignedTo = new(
+            "assigned-to",
+            "System.AssignedTo",
+            "Assigned To",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly AdoField Description = new(
             "description",
             "System.Description",
@@ -50,6 +70,8 @@ public static class AdoFields
 
         public static readonly IReadOnlyList<AdoField> All =
         [
+            Title,
+            AssignedTo,
             Description,
             ProposedSolution,
             AcceptanceCriteria,
@@ -65,6 +87,18 @@ public static class AdoFields
     /// Resolution field on Bugs, so Bugs have no dev-resolution key.
     public static class Bug
     {
+        public static readonly AdoField Title = new(
+            "title",
+            "System.Title",
+            "Title",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
+        public static readonly AdoField AssignedTo = new(
+            "assigned-to",
+            "System.AssignedTo",
+            "Assigned To",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly AdoField Description = new(
             "description",
             "Microsoft.VSTS.TCM.ReproSteps",
@@ -89,6 +123,8 @@ public static class AdoFields
 
         public static readonly IReadOnlyList<AdoField> All =
         [
+            Title,
+            AssignedTo,
             Description,
             ProposedSolution,
             AcceptanceCriteria,
@@ -101,6 +137,18 @@ public static class AdoFields
     /// is the Acceptance Criteria field here, so no warning is attached.
     public static class Feature
     {
+        public static readonly AdoField Title = new(
+            "title",
+            "System.Title",
+            "Title",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
+        public static readonly AdoField AssignedTo = new(
+            "assigned-to",
+            "System.AssignedTo",
+            "Assigned To",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly AdoField Description = new(
             "description",
             "System.Description",
@@ -113,6 +161,8 @@ public static class AdoFields
 
         public static readonly IReadOnlyList<AdoField> All =
         [
+            Title,
+            AssignedTo,
             Description,
             AcceptanceCriteria,
         ];

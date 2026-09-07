@@ -17,12 +17,20 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
         Update: content-dir defaults to C:\tmp\ado-<id>.
         Create: content-dir must contain title.txt. Optional: parent.txt (Epic id).
 
-        Field files (one per field, .md or .html):
+        Field files (one per field, .md, .html or .txt):
+          title               -> Title (plain text, use title.txt)
+          assigned-to         -> Assigned To (plain text, use assigned-to.txt)
           description         -> Description
           acceptance-criteria -> Acceptance Criteria
 
+        On update, title.txt retitles the feature. On create it names the new one.
+
+        assigned-to.txt holds one person's email address, and is applied on
+        create as well as update.
+
         .md files are converted to HTML via Markdig before upload.
-        .html files are sent as-is. .md takes priority if both exist.
+        .html files are sent as-is, .txt files are sent trimmed and unconverted.
+        Priority when several exist: .md, then .html, then .txt.
         Em dashes are rejected. Only include the fields you want to set.
         """;
 
@@ -63,6 +71,9 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
         if (!Directory.Exists(dir))
             return Error($"Content dir not found: {dir}");
 
+        if (!await AssignedToIsValid(dir))
+            return 1;
+
         return await SetFields(id, dir, "update");
     }
 
@@ -86,6 +97,9 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
 
         if (title.Contains(EmDash))
             return Error("title.txt contains an em dash -- replace it.");
+
+        if (!await AssignedToIsValid(dir))
+            return 1;
 
         var (exitCode, stdout, stderr) = await RunAz(
             "boards", "work-item", "create",
@@ -138,8 +152,11 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
         var setCount = 0;
         var failCount = 0;
 
-        foreach (var (key, refName, _, _) in Fields)
+        foreach (var (key, refName, _, _, expectedFormat) in Fields)
         {
+            if (mode == "create" && key == AdoFields.Feature.Title.Key)
+                continue;
+
             var file = FindFieldFile(dir, key);
             if (file is null)
             {
@@ -152,9 +169,10 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
             if (raw.Contains(EmDash))
                 return Error($"{file} contains an em dash -- replace it and re-run.");
 
-            var content = Path.GetExtension(file).Equals(".md", StringComparison.OrdinalIgnoreCase)
-                ? MarkdownConverter.ToHtml(raw)
-                : raw;
+            var content = FieldContent.ConvertFile(raw, file, expectedFormat);
+
+            if (string.IsNullOrWhiteSpace(content))
+                return Error($"{file} is empty.");
 
             var (exitCode, _, stderr) = await RunAz(
                 "boards", "work-item", "update",
@@ -182,6 +200,37 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
         return failCount > 0 ? 1 : 0;
     }
 
+    private static async Task<bool> AssignedToIsValid(string dir)
+    {
+        var file = FindFieldFile(dir, AdoFields.Feature.AssignedTo.Key);
+        if (file is null)
+            return true;
+
+        var wanted = (await File.ReadAllTextAsync(file)).Trim();
+        if (string.IsNullOrEmpty(wanted))
+        {
+            Console.Error.WriteLine($"{file} is empty.");
+            return false;
+        }
+
+        IReadOnlyList<AdoIdentity> identities;
+        try
+        {
+            identities = await AdoIdentities.ListAsync(Org, RunAz);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return false;
+        }
+
+        if (AdoIdentities.Match(wanted, identities) is not null)
+            return true;
+
+        Console.Error.WriteLine(AdoIdentities.NotFoundMessage(wanted, identities));
+        return false;
+    }
+
     private static string? FindFieldFile(string dir, string key)
     {
         var md = Path.Combine(dir, $"{key}.md");
@@ -189,6 +238,9 @@ public sealed class CreateFeaturePlugin : IGavinPlugin
 
         var html = Path.Combine(dir, $"{key}.html");
         if (File.Exists(html)) return html;
+
+        var txt = Path.Combine(dir, $"{key}.txt");
+        if (File.Exists(txt)) return txt;
 
         return null;
     }

@@ -1,9 +1,14 @@
 <Solution>
+  <Project Path="add-link\add-link.csproj" />
+  <Project Path="add-link.tests\add-link.tests.csproj" />
+  <Project Path="attach-file\attach-file.csproj" />
+  <Project Path="attach-file.tests\attach-file.tests.csproj" />
   <Project Path="check-port\check-port.csproj" />
   <Project Path="create-branch\create-branch.csproj" />
   <Project Path="create-feature\create-feature.csproj" />
   <Project Path="gavin.lib\gavin.lib.csproj" />
   <Project Path="gavin.sdk\gavin.sdk.csproj" />
+  <Project Path="gavin.sdk.tests\gavin.sdk.tests.csproj" />
   <Project Path="gavin\gavin.csproj" />
   <Project Path="get-sfclassic-rest-token/get-sfclassic-rest-token.csproj" />
   <Project Path="get-sfclassic-service-token\get-sfclassic-service-token.csproj" />
@@ -25,4 +30,5 @@
   <Project Path="set-state.tests\set-state.tests.csproj" />
   <Project Path="github-reply\github-reply.csproj" />
   <Project Path="github-reply.tests\github-reply.tests.csproj" />
+  <Project Path="post-pr.tests\post-pr.tests.csproj" />
 </Solution>

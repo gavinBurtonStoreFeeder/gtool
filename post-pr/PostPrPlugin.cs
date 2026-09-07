@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Gavin.Sdk;
 
 namespace Gavin.Plugins.PostPr;
@@ -11,21 +10,52 @@ public sealed class PostPrPlugin : IGavinPlugin
     public string HelpText => """
         Usage:
           gavin post-code-review repo=<repo-name> pr=<number> path=<body-file> state=<approve|request-changes|comment>
+          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> comments=<comments-file>
+          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> comments=<c> --dry-run
 
-        All four arguments are required and can be in any order.
+        repo       Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
+        pr         PR number.
+        path       Path to a text file containing the review summary body.
+        state      One of: approve, request-changes, comment.
+        comments   Optional. Path to a file of per-file, per-line comments (format below).
+        --dry-run  Print what would be posted, and post nothing.
 
-        repo   Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
-        pr     PR number.
-        path   Path to a text file containing the review body.
-        state  One of: approve, request-changes, comment.
+        The summary and every inline comment are submitted in ONE call, so a review never lands
+        half-posted. There is no separate "comments to follow" step.
+
+        Comments file format. Markdown, not JSON, so nothing has to be escaped:
+
+          ## src/Foo.cs:123
+          The unit here is grams, not kilograms.
+
+          ## src/Foo.cs:45-52
+          This block repeats what the method name already says.
+
+          ## src/Foo.cs:60 LEFT
+          A comment on a line this PR removed.
+
+        A header is "## <path>:<line>", a range is "<start>-<end>", and the side defaults to
+        RIGHT. Any other "## ..." line is body text, so a heading inside a comment is safe.
+        Paths are repo-relative, exactly as GitHub shows them.
+
+        GitHub only accepts a comment on a line the diff actually touches. A line outside the
+        diff is rejected with HTTP 422 and nothing is posted.
         """;
 
     private const string Org = "StoreFeeder";
-    private const string GhExe = @"C:\Program Files\GitHub CLI\gh.exe";
+
+    private readonly IGitHubRunner _gh;
+
+    public PostPrPlugin() : this(new GhCliRunner())
+    {
+    }
+
+    public PostPrPlugin(IGitHubRunner gh) => _gh = gh;
 
     public async Task<int> RunAsync(string[] args)
     {
-        string? repo = null, pr = null, path = null, state = null;
+        string? repo = null, pr = null, path = null, state = null, commentsPath = null;
+        var dryRun = false;
 
         foreach (var arg in args)
         {
@@ -37,6 +67,10 @@ public sealed class PostPrPlugin : IGavinPlugin
                 path = arg[5..];
             else if (arg.StartsWith("state=", StringComparison.OrdinalIgnoreCase))
                 state = arg[6..].ToLowerInvariant();
+            else if (arg.StartsWith("comments=", StringComparison.OrdinalIgnoreCase))
+                commentsPath = arg[9..];
+            else if (arg.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
+                dryRun = true;
         }
 
         if (repo is null || pr is null || path is null || state is null)
@@ -48,57 +82,86 @@ public sealed class PostPrPlugin : IGavinPlugin
         if (!File.Exists(path))
             return Error($"Body file not found: {path}");
 
-        var stateFlag = state switch
-        {
-            "approve" => "--approve",
-            "request-changes" => "--request-changes",
-            "comment" => "--comment",
-            _ => null,
-        };
-
-        if (stateFlag is null)
+        if (ReviewPayload.EventFor(state) is null)
             return Error($"Invalid state '{state}'. Must be: approve, request-changes, comment");
 
         var fullRepo = $"{Org}/{repo}";
         var body = await File.ReadAllTextAsync(path);
 
-        Console.WriteLine($"Posting {state} review to {fullRepo}#{pr}");
+        var comments = Array.Empty<InlineComment>() as IReadOnlyList<InlineComment>;
 
-        var psi = new ProcessStartInfo(GhExe)
+        if (commentsPath is not null)
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("pr");
-        psi.ArgumentList.Add("review");
-        psi.ArgumentList.Add(pr);
-        psi.ArgumentList.Add("--repo");
-        psi.ArgumentList.Add(fullRepo);
-        psi.ArgumentList.Add("--body");
-        psi.ArgumentList.Add(body);
-        psi.ArgumentList.Add(stateFlag);
+            if (!File.Exists(commentsPath))
+                return Error($"Comments file not found: {commentsPath}");
 
-        using var proc = Process.Start(psi)!;
-        var stdout = await proc.StandardOutput.ReadToEndAsync();
-        var stderr = await proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
+            var parsed = InlineCommentFile.Parse(await File.ReadAllTextAsync(commentsPath));
 
-        if (!string.IsNullOrWhiteSpace(stdout))
-            Console.WriteLine(stdout.TrimEnd());
+            if (!parsed.IsValid)
+            {
+                Console.Error.WriteLine($"Comments file has {parsed.Errors.Count} problem(s), nothing posted:");
 
-        if (proc.ExitCode != 0)
+                foreach (var e in parsed.Errors)
+                    Console.Error.WriteLine($"  {e}");
+
+                return 1;
+            }
+
+            comments = parsed.Comments;
+        }
+
+        // Before the dry-run branch: a preview that passes gets posted for real next.
+        var mentions = MentionGate.Scan(body, comments);
+
+        if (mentions.Count > 0)
         {
-            Console.Error.WriteLine($"FAIL (exit {proc.ExitCode})");
-            if (!string.IsNullOrWhiteSpace(stderr))
-                Console.Error.WriteLine(stderr.TrimEnd());
+            Console.Error.WriteLine($"BLOCKED: agent mention(s) that would trigger a bot response, in {mentions.Count} place(s). Nothing was posted to {fullRepo}#{pr}.");
+
+            foreach (var finding in mentions)
+                Console.Error.WriteLine($"  {finding.Location}: {string.Join(", ", finding.Mentions)}");
+
+            Console.Error.WriteLine("Remove them and retry.");
             return 1;
         }
 
-        Console.WriteLine($"Done: {state} review posted to {fullRepo}#{pr}");
+        var apiPath = $"repos/{fullRepo}/pulls/{pr}/reviews";
+        var json = ReviewPayload.Build(body, state, comments);
+
+        if (dryRun)
+        {
+            Console.WriteLine($"DRY RUN. Would POST {apiPath}");
+            Console.WriteLine($"  state: {state}");
+            Console.WriteLine($"  inline comments: {comments.Count}");
+
+            foreach (var c in comments)
+                Console.WriteLine($"    {c.Path}:{Describe(c)} [{c.Side}]");
+
+            Console.WriteLine();
+            Console.WriteLine(json);
+            return 0;
+        }
+
+        var inlineNote = comments.Count == 0 ? "" : $" with {comments.Count} inline comment(s)";
+        Console.WriteLine($"Posting {state} review to {fullRepo}#{pr}{inlineNote}");
+
+        var result = await _gh.PostJsonAsync(apiPath, json);
+
+        if (result.ExitCode != 0)
+        {
+            Console.Error.WriteLine($"FAIL (exit {result.ExitCode})");
+
+            if (!string.IsNullOrWhiteSpace(result.Stderr))
+                Console.Error.WriteLine(result.Stderr.TrimEnd());
+
+            return 1;
+        }
+
+        Console.WriteLine($"Done: {state} review posted to {fullRepo}#{pr}{inlineNote}");
         return 0;
     }
+
+    private static string Describe(InlineComment c) =>
+        c.StartLine is null ? c.Line.ToString() : $"{c.StartLine}-{c.Line}";
 
     private static int Error(string message)
     {

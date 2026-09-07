@@ -23,6 +23,10 @@ public sealed class UpsertPullRequestPlugin : IGavinPlugin
 
         Creates the PR if none exists for the head branch; updates the existing one otherwise.
         Never pushes -- if the branch is not on origin, gh fails and this reports it.
+
+        The only AB#<digits> allowed in the title or body is the head branch's own number.
+        Any other one is refused, because Azure DevOps turns it into a pull request link on
+        that work item. There is no override.
         """;
 
     private const string GhExe = @"C:\Program Files\GitHub CLI\gh.exe";
@@ -61,6 +65,14 @@ public sealed class UpsertPullRequestPlugin : IGavinPlugin
         if (bodyText.Contains(EmDash))
             return Error($"{bodyPath} contains an em dash -- replace it and re-run.");
 
+        var mentionBlock = MentionGuard.BlockIfMentionsFound(bodyText, "PR body");
+        if (mentionBlock >= 0)
+            return mentionBlock;
+
+        var titleMentionBlock = MentionGuard.BlockIfMentionsFound(title, "PR title");
+        if (titleMentionBlock >= 0)
+            return titleMentionBlock;
+
         // Detect head branch from git if not given.
         if (head is null)
         {
@@ -69,6 +81,16 @@ public sealed class UpsertPullRequestPlugin : IGavinPlugin
                 return Error("Could not determine the current branch -- pass head=<branch>");
             head = headOut.Trim();
         }
+
+        var ownNumber = WorkItemLinkGuard.OwnNumberFromBranch(head);
+
+        var titleTokenBlock = WorkItemLinkGuard.BlockIfForeignTokensFound(title, ownNumber, head, "PR title");
+        if (titleTokenBlock >= 0)
+            return titleTokenBlock;
+
+        var bodyTokenBlock = WorkItemLinkGuard.BlockIfForeignTokensFound(bodyText, ownNumber, head, "PR body");
+        if (bodyTokenBlock >= 0)
+            return bodyTokenBlock;
 
         // Detect repo slug from origin if not given.
         if (repo is null)

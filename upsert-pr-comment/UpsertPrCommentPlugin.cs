@@ -62,6 +62,10 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
         var fullRepo = $"{Org}/{repo}";
         var body = await File.ReadAllTextAsync(bodyPath);
 
+        var mentionBlock = MentionGuard.BlockIfMentionsFound(body, $"{fullRepo}#{pr}");
+        if (mentionBlock >= 0)
+            return mentionBlock;
+
         if (commentId is not null)
             return await UpdateCommentAsync(fullRepo, commentId, body);
 
