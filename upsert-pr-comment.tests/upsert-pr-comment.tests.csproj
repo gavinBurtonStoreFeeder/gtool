@@ -5,8 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <!-- Tests are not a deliverable. Without this, publishing the solution copies the plugin dll
-         next to testhost.exe and xunit: waste, and a plugin dll somewhere nothing intends one. -->
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
 
@@ -18,7 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\github-reply\github-reply.csproj" />
+    <ProjectReference Include="..\upsert-pr-comment\upsert-pr-comment.csproj" />
   </ItemGroup>
 
 </Project>

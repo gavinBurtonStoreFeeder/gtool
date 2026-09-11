@@ -1,57 +1,70 @@
 using Gavin.Sdk;
 
-namespace Gavin.Plugins.GitHubReply;
+namespace Gavin.Plugins.UpsertGitHubReply;
 
-public sealed class GitHubReplyPlugin : IGavinPlugin
+public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
 {
-    public string Command => "github-reply";
-    public string Description => "Reply to a GitHub entity, picking the right mechanism from the url you paste";
+    public string Command => "upsert-github-reply";
+    public string Description => "Reply to a GitHub entity, or correct a reply already posted, picking the mechanism from the url you paste";
 
     public string HelpText => """
         Usage:
-          gavin github-reply url=<github-url> body=<file.md>
-          gavin github-reply url=<github-url> body=<file.md> --quote=enable
-          gavin github-reply url=<github-url> body=<file.md> --dry-run
+          gavin upsert-github-reply url=<github-url> body=<file.md>
+          gavin upsert-github-reply url=<github-url> body=<file.md> --update
+          gavin upsert-github-reply url=<github-url> body=<file.md> --quote=enable
+          gavin upsert-github-reply url=<github-url> body=<file.md> --dry-run
 
-        url            The browser url of the thing you are replying to, fragment included. The
+        url            The browser url of the thing you are answering, fragment included. The
                        fragment is what says which kind of entity it is, so keep it.
         body           Path to a markdown file holding the reply. Sent as markdown, not converted:
                        GitHub renders it itself. Do not sign it, the plugin appends
                        "- Gavin, via Claude Code" itself and will not double it up if you already did.
+        --update       Replace the comment the url names, instead of answering it. This is how a
+                       reply of your own gets corrected: paste the url of the comment to fix.
+                       GitHub refuses somebody else's comment with a 403.
         --quote=enable Prefix the reply with a short quote of the original and an @mention. Default
                        is disable. Ignored where the url names a conversation rather than something
-                       somebody said, and where the reply is already threaded under the original.
-        --dry-run      Print the exact body that would be posted, and post nothing.
+                       somebody said, where the reply is already threaded under the original, and
+                       under --update.
+        --dry-run      Print the exact body, and the method and path it would reach, writing nothing.
 
         No repo= or pr= argument: the url already carries the owner, repo and ids, and asking twice
-        only invites a mismatch.
+        only invites a mismatch. No comment-id= either, for the same reason: with --update the url
+        is the id.
 
-        What each url shape means:
+        What each url shape means, and where --update writes:
 
-          /pull/<n>#discussion_r<id>          inline review comment, replied to inside its thread
-          /pull/<n>#issuecomment-<id>         top level PR comment, answered with a new comment
-          /pull/<n>#pullrequestreview-<id>    a submitted review, answered with a new comment
-          /pull/<n>                           the pull request conversation
-          /issues/<n>#issuecomment-<id>       issue comment, answered with a new comment
-          /issues/<n>                         the issue conversation
-          /commit/<sha>#commitcomment-<id>    commit comment
+          /pull/<n>#discussion_r<id>        inline review comment, replied to inside its thread
+                                            --update PATCHes pulls/comments/<id>
+          /pull/<n>#issuecomment-<id>       top level PR comment, answered with a new comment
+                                            --update PATCHes issues/comments/<id>
+          /pull/<n>#pullrequestreview-<id>  a submitted review, answered with a new comment
+                                            --update PUTs the review body
+          /pull/<n>                         the pull request conversation
+          /issues/<n>#issuecomment-<id>     issue comment, answered with a new comment
+                                            --update PATCHes issues/comments/<id>
+          /issues/<n>                       the issue conversation
+          /commit/<sha>#commitcomment-<id>  commit comment
+                                            --update PATCHes comments/<id>
 
         Only #discussion_r and #commitcomment- have a real reply endpoint. For the rest GitHub has
         no threading at all, so the best available is a new comment, which is why --quote=enable
-        exists.
+        exists. A bare /pull/<n> or /issues/<n> names a conversation rather than a comment, so
+        --update has nothing to replace there and is refused.
 
         Examples:
-          gavin github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1501#discussion_r3861838428 body=C:/tmp/reply.md
-          gavin github-reply url=https://github.com/StoreFeeder/sfclassic/pull/8998#issuecomment-5413098380 body=C:/tmp/reply.md --quote=enable
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1501#discussion_r3861838428 body=C:/tmp/reply.md
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1533#discussion_r3966805067 body=C:/tmp/fix.md --update
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic/pull/8998#issuecomment-5413098380 body=C:/tmp/reply.md --quote=enable
         """;
 
     private readonly IGitHubRunner _gh;
 
-    public GitHubReplyPlugin() : this(new GhCliRunner())
+    public UpsertGitHubReplyPlugin() : this(new GhCliRunner())
     {
     }
 
-    public GitHubReplyPlugin(IGitHubRunner gh)
+    public UpsertGitHubReplyPlugin(IGitHubRunner gh)
     {
         _gh = gh;
     }
@@ -61,6 +74,7 @@ public sealed class GitHubReplyPlugin : IGavinPlugin
         string? url = null, bodyPath = null;
         var dryRun = false;
         var quote = false;
+        var update = false;
 
         foreach (var arg in args)
         {
@@ -75,6 +89,10 @@ public sealed class GitHubReplyPlugin : IGavinPlugin
             else if (arg.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
             {
                 dryRun = true;
+            }
+            else if (arg.Equals("--update", StringComparison.OrdinalIgnoreCase))
+            {
+                update = true;
             }
             else if (arg.StartsWith("--quote=", StringComparison.OrdinalIgnoreCase))
             {
@@ -121,14 +139,30 @@ public sealed class GitHubReplyPlugin : IGavinPlugin
         }
 
         var target = parse.Target!;
-        Console.WriteLine($"Replying to {target.Describe()}");
-        Console.WriteLine(target.IsThreaded
-            ? "  threaded: the reply lands inside the original thread"
-            : "  not threaded: GitHub has no reply endpoint here, so this posts a new comment");
+
+        if (update && target.UpdatePath is null)
+        {
+            return Fail($"--update has nothing to replace: {target.Describe()} is a conversation, not a comment. Paste the url of the comment you want to correct, the one with the #discussion_r, #issuecomment- or #commitcomment- fragment.");
+        }
+
+        Console.WriteLine(update
+            ? $"Replacing {target.Describe()}"
+            : $"Replying to {target.Describe()}");
+
+        if (!update)
+        {
+            Console.WriteLine(target.IsThreaded
+                ? "  threaded: the reply lands inside the original thread"
+                : "  not threaded: GitHub has no reply endpoint here, so this posts a new comment");
+        }
 
         if (quote)
         {
-            if (target.IsThreaded)
+            if (update)
+            {
+                Console.WriteLine("  quote ignored: --update rewrites the comment, so there is nothing to quote it under");
+            }
+            else if (target.IsThreaded)
             {
                 Console.WriteLine("  quote ignored: the thread already shows what you are answering");
             }
@@ -153,7 +187,7 @@ public sealed class GitHubReplyPlugin : IGavinPlugin
             Console.WriteLine();
         }
 
-        var outcome = await target.PostAsync(_gh, body, dryRun);
+        var outcome = await target.SendAsync(_gh, body, dryRun, update);
 
         if (!outcome.IsSuccess)
         {

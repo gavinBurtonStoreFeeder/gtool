@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Gavin.Sdk;
 
@@ -16,7 +15,9 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
 
         repo         Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
         pr           PR number.
-        body         Path to a text/markdown file containing the comment body.
+        body         Path to a text/markdown file containing the comment body. Do not sign it, the
+                     plugin appends "- Gavin, via Claude Code" itself and will not double it up if
+                     you already did.
         comment-id   Optional. If supplied, updates that comment instead of creating a new one.
                      The comment must belong to the authenticated user.
 
@@ -29,7 +30,14 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
         """;
 
     private const string Org = "StoreFeeder";
-    private const string GhExe = @"C:\Program Files\GitHub CLI\gh.exe";
+
+    private readonly IGitHubRunner _gh;
+
+    public UpsertPrCommentPlugin() : this(new GhCliRunner())
+    {
+    }
+
+    public UpsertPrCommentPlugin(IGitHubRunner gh) => _gh = gh;
 
     public async Task<int> RunAsync(string[] args)
     {
@@ -60,7 +68,7 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
             return Error($"comment-id must be a number, got '{commentId}'");
 
         var fullRepo = $"{Org}/{repo}";
-        var body = await File.ReadAllTextAsync(bodyPath);
+        var body = Signature.Apply(await File.ReadAllTextAsync(bodyPath));
 
         var mentionBlock = MentionGuard.BlockIfMentionsFound(body, $"{fullRepo}#{pr}");
         if (mentionBlock >= 0)
@@ -72,69 +80,48 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
         return await CreateCommentAsync(fullRepo, pr, body);
     }
 
-    private static async Task<int> CreateCommentAsync(string fullRepo, string pr, string body)
+    private async Task<int> CreateCommentAsync(string fullRepo, string pr, string body)
     {
         Console.WriteLine($"Posting comment on {fullRepo}#{pr}");
 
-        var psi = new ProcessStartInfo(GhExe)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("pr");
-        psi.ArgumentList.Add("comment");
-        psi.ArgumentList.Add(pr);
-        psi.ArgumentList.Add("--repo");
-        psi.ArgumentList.Add(fullRepo);
-        psi.ArgumentList.Add("--body");
-        psi.ArgumentList.Add(body);
-
-        return await RunAndReportAsync(psi, "comment");
+        return await RunAndReportAsync(
+            ["pr", "comment", pr, "--repo", fullRepo, "--body", body],
+            "comment");
     }
 
-    private static async Task<int> UpdateCommentAsync(string fullRepo, string commentId, string body)
+    private async Task<int> UpdateCommentAsync(string fullRepo, string commentId, string body)
     {
         Console.WriteLine($"Updating comment {commentId} on {fullRepo}");
 
-        var psi = new ProcessStartInfo(GhExe)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("api");
-        psi.ArgumentList.Add($"repos/{fullRepo}/issues/comments/{commentId}");
-        psi.ArgumentList.Add("--method");
-        psi.ArgumentList.Add("PATCH");
-        psi.ArgumentList.Add("--raw-field");
-        psi.ArgumentList.Add($"body={body}");
-
-        return await RunAndReportAsync(psi, "update");
+        return await RunAndReportAsync(
+            [
+                "api",
+                $"repos/{fullRepo}/issues/comments/{commentId}",
+                "--method",
+                "PATCH",
+                "--raw-field",
+                $"body={body}",
+            ],
+            "update");
     }
 
-    private static async Task<int> RunAndReportAsync(ProcessStartInfo psi, string verb)
+    private async Task<int> RunAndReportAsync(IReadOnlyList<string> args, string verb)
     {
-        using var proc = Process.Start(psi)!;
-        var stdout = await proc.StandardOutput.ReadToEndAsync();
-        var stderr = await proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
+        var result = await _gh.RunAsync(args);
 
-        if (proc.ExitCode != 0)
+        if (result.ExitCode != 0)
         {
-            Console.Error.WriteLine($"FAIL (exit {proc.ExitCode})");
-            if (!string.IsNullOrWhiteSpace(stderr))
-                Console.Error.WriteLine(stderr.TrimEnd());
+            Console.Error.WriteLine($"FAIL (exit {result.ExitCode})");
+            if (!string.IsNullOrWhiteSpace(result.Stderr))
+                Console.Error.WriteLine(result.Stderr.TrimEnd());
             return 1;
         }
 
-        var url = TryExtractUrl(stdout);
+        var url = TryExtractUrl(result.Stdout);
         if (url is not null)
             Console.WriteLine(url);
-        else if (!string.IsNullOrWhiteSpace(stdout))
-            Console.WriteLine(stdout.TrimEnd());
+        else if (!string.IsNullOrWhiteSpace(result.Stdout))
+            Console.WriteLine(result.Stdout.TrimEnd());
 
         Console.WriteLine($"Done: {verb} succeeded");
         return 0;

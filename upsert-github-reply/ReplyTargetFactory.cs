@@ -1,4 +1,4 @@
-namespace Gavin.Plugins.GitHubReply;
+namespace Gavin.Plugins.UpsertGitHubReply;
 
 /// Carries the reason when no target could be built, so an unparseable url and a recognised but
 /// unsupported one give different messages instead of one shrug.

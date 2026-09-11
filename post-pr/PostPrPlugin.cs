@@ -15,7 +15,9 @@ public sealed class PostPrPlugin : IGavinPlugin
 
         repo       Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
         pr         PR number.
-        path       Path to a text file containing the review summary body.
+        path       Path to a text file containing the review summary body. Do not sign it, the
+                   plugin appends "- Gavin, via Claude Code" to the summary itself and will not
+                   double it up if you already did. Inline comments are left unsigned.
         state      One of: approve, request-changes, comment.
         comments   Optional. Path to a file of per-file, per-line comments (format below).
         --dry-run  Print what would be posted, and post nothing.
@@ -86,7 +88,7 @@ public sealed class PostPrPlugin : IGavinPlugin
             return Error($"Invalid state '{state}'. Must be: approve, request-changes, comment");
 
         var fullRepo = $"{Org}/{repo}";
-        var body = await File.ReadAllTextAsync(path);
+        var body = Signature.Apply(await File.ReadAllTextAsync(path));
 
         var comments = Array.Empty<InlineComment>() as IReadOnlyList<InlineComment>;
 

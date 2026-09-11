@@ -13,6 +13,7 @@
   <Project Path="get-sfclassic-rest-token/get-sfclassic-rest-token.csproj" />
   <Project Path="get-sfclassic-service-token\get-sfclassic-service-token.csproj" />
   <Project Path="list-prs\list-prs.csproj" />
+  <Project Path="list-prs.tests\list-prs.tests.csproj" />
   <Project Path="locate-prs\locate-prs.csproj" />
   <Project Path="post-pr\post-pr.csproj" />
   <Project Path="run-hurl\run-hurl.csproj" />
@@ -28,7 +29,10 @@
   <Project Path="get-pr-comments.tests\get-pr-comments.tests.csproj" />
   <Project Path="set-state\set-state.csproj" />
   <Project Path="set-state.tests\set-state.tests.csproj" />
-  <Project Path="github-reply\github-reply.csproj" />
-  <Project Path="github-reply.tests\github-reply.tests.csproj" />
+  <Project Path="upsert-github-reply\upsert-github-reply.csproj" />
+  <Project Path="upsert-github-reply.tests\upsert-github-reply.tests.csproj" />
   <Project Path="post-pr.tests\post-pr.tests.csproj" />
+  <Project Path="upsert-pr-comment.tests\upsert-pr-comment.tests.csproj" />
+  <Project Path="upsert-work-item-comment\upsert-work-item-comment.csproj" />
+  <Project Path="upsert-work-item-comment.tests\upsert-work-item-comment.tests.csproj" />
 </Solution>

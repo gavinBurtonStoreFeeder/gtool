@@ -45,7 +45,10 @@ public sealed class ListPrsPlugin : IGavinPlugin
                                  formal verdict yet (unreviewed/commented-only) OR this reviewer's
                                  own last verdict is stale -- i.e. "needs a first review, or needs
                                  me specifically to look again". Ignores other reviewers' staleness.
-          --limit=N             Max PRs fetched per repo (default 100).
+          --limit=N             Max PRs fetched per repo (default 1000). `gh pr list` returns
+                                 newest-first, so a repo holding more than this loses its oldest.
+                                 A repo returning exactly the limit is reported as
+                                 `truncated_repos:` in the summary and warned about on stderr.
 
         Output: TSV -- repo, pr, status, age_days, updated_days_ago, author, title, url
         (plus reviewer_status as a final column when --reviewer= is given).
@@ -56,7 +59,7 @@ public sealed class ListPrsPlugin : IGavinPlugin
         """;
 
     private const string DefaultOrg = "StoreFeeder";
-    private const int DefaultLimit = 100;
+    private const int DefaultLimit = 1000;
     private const int MaxConcurrency = 8;
 
     public async Task<int> RunAsync(string[] args)
@@ -114,6 +117,7 @@ public sealed class ListPrsPlugin : IGavinPlugin
 
         var rows = new ConcurrentBag<PrRow>();
         var errors = new ConcurrentBag<string>();
+        var truncated = new ConcurrentBag<string>();
         using var throttle = new SemaphoreSlim(MaxConcurrency);
 
         var tasks = repoNames.Select(async repoName =>
@@ -122,6 +126,10 @@ public sealed class ListPrsPlugin : IGavinPlugin
             try
             {
                 var prs = await FetchRepoPrs(org, repoName, state, limit);
+
+                if (FetchHitCeiling(prs.Count, limit))
+                    truncated.Add(repoName);
+
                 foreach (var pr in prs)
                 {
                     if (ShouldSkipAuthor(pr.Author)) continue;
@@ -155,6 +163,8 @@ public sealed class ListPrsPlugin : IGavinPlugin
             reviewer is not null ? $" reviewer:{reviewer}" : "",
             needsMyReview ? " needs-my-review-only" : "");
         Console.WriteLine($"prs:{filtered.Count} org:{org} repos_scanned:{repoNames.Count} state:{state}{flags}");
+        if (!truncated.IsEmpty)
+            Console.WriteLine($"truncated_repos:{truncated.Count} -- {string.Join(",", truncated.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))} returned exactly --limit={limit} PRs, so the OLDEST are missing from this list. Rerun with a higher --limit.");
         if (!errors.IsEmpty)
             Console.WriteLine($"repo_errors:{errors.Count} -- rerun with repos=<name> to see the failure for a specific one");
         Console.WriteLine(reviewer is null
@@ -166,6 +176,9 @@ public sealed class ListPrsPlugin : IGavinPlugin
             var line = $"{r.Repo}\t{r.Number}\t{r.Status}\t{r.AgeDays}\t{r.UpdatedDaysAgo}\t{r.Author}\t{r.Title}\t{r.Url}";
             Console.WriteLine(reviewer is null ? line : $"{line}\t{r.ReviewerStatus}");
         }
+
+        foreach (var t in truncated.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
+            Console.Error.WriteLine($"warning: {t} returned exactly {limit} PRs, the fetch ceiling, so its oldest PRs are absent from this list. Rerun with --limit={limit * 2} or higher.");
 
         foreach (var e in errors)
             Console.Error.WriteLine($"warning: gh pr list failed for {e}");
@@ -270,6 +283,8 @@ public sealed class ListPrsPlugin : IGavinPlugin
         author?.Login?.Contains("dependabot", StringComparison.OrdinalIgnoreCase) ?? false;
 
     public static bool ShouldSkipAuthor(GhAuthor? author) => IsBot(author) && !IsDependabot(author);
+
+    public static bool FetchHitCeiling(int fetchedCount, int limit) => fetchedCount >= limit;
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcess(string exe, params string[] processArgs)
     {

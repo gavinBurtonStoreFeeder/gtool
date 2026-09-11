@@ -434,7 +434,7 @@ public class PostCodeReviewPluginTests
         gh.Calls.Should().ContainSingle("the summary and its inline comments must land atomically");
 
         using var doc = JsonDocument.Parse(gh.Calls[0].Json);
-        doc.RootElement.GetProperty("body").GetString().Should().Be("the summary");
+        doc.RootElement.GetProperty("body").GetString().Should().Be("the summary\n\n- Gavin, via Claude Code\n");
         doc.RootElement.GetProperty("comments").GetArrayLength().Should().Be(2);
     }
 
@@ -595,5 +595,59 @@ public class PostCodeReviewPluginTests
 
         exit.Should().Be(1);
         gh.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_summary_is_signed()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+
+        await plugin.RunAsync(Args(files.Write("the summary")));
+
+        gh.Calls[0].Json.Should().Contain("- Gavin, via Claude Code");
+    }
+
+    [Fact]
+    public async Task A_summary_that_is_already_signed_is_not_signed_twice()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+
+        await plugin.RunAsync(Args(files.Write("the summary\n\n- Gavin, via Claude Code\n")));
+
+        SignatureCount(gh.Calls[0].Json).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Inline_comments_are_left_unsigned()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+
+        var comments = files.Write("""
+            ## src/A.cs:10
+            first note
+            """);
+
+        await plugin.RunAsync(Args(files.Write("the summary"), comments));
+
+        SignatureCount(gh.Calls[0].Json).Should().Be(1, "a signature per inline comment is noise");
+    }
+
+    private static int SignatureCount(string json)
+    {
+        var count = 0;
+        var index = json.IndexOf("via Claude Code", StringComparison.Ordinal);
+        while (index >= 0)
+        {
+            count++;
+            index = json.IndexOf("via Claude Code", index + 1, StringComparison.Ordinal);
+        }
+
+        return count;
     }
 }

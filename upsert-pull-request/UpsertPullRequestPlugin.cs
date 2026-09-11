@@ -31,7 +31,6 @@ public sealed class UpsertPullRequestPlugin : IGavinPlugin
 
     private const string GhExe = @"C:\Program Files\GitHub CLI\gh.exe";
     private const string GitExe = @"C:\Program Files\Git\cmd\git.exe";
-    private const string EmDash = "\u2014";
 
     public async Task<int> RunAsync(string[] args)
     {
@@ -58,11 +57,11 @@ public sealed class UpsertPullRequestPlugin : IGavinPlugin
         if (!File.Exists(bodyPath))
             return Error($"Body file not found: {bodyPath}");
 
-        if (title.Contains(EmDash))
+        if (EmDashGuard.Contains(title))
             return Error("title contains an em dash -- replace it.");
 
         var bodyText = await File.ReadAllTextAsync(bodyPath);
-        if (bodyText.Contains(EmDash))
+        if (EmDashGuard.Contains(bodyText))
             return Error($"{bodyPath} contains an em dash -- replace it and re-run.");
 
         var mentionBlock = MentionGuard.BlockIfMentionsFound(bodyText, "PR body");

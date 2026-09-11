@@ -46,8 +46,6 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         "<div>LLMS: this field is labelled as Dev Resolution, and is not the Acceptance Criteria. " +
         "For the Acceptance Criteria field, you want the SFScrum.Testing field.</div>\n";
 
-    private const string EmDash = "\u2014";
-
     public async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0)
@@ -102,7 +100,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         if (string.IsNullOrEmpty(title))
             return Error("title.txt is empty");
 
-        if (title.Contains(EmDash))
+        if (EmDashGuard.Contains(title))
             return Error("title.txt contains an em dash -- replace it.");
 
         if (!await AssignedToIsValid(dir))
@@ -178,7 +176,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
 
             var raw = await File.ReadAllTextAsync(file);
 
-            if (raw.Contains(EmDash))
+            if (EmDashGuard.Contains(raw))
                 return Error($"{file} contains an em dash -- replace it and re-run.");
 
             var content = FieldContent.ConvertFile(raw, file, expectedFormat);

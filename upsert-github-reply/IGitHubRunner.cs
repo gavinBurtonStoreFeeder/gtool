@@ -1,13 +1,13 @@
 using System.Diagnostics;
 
-namespace Gavin.Plugins.GitHubReply;
+namespace Gavin.Plugins.UpsertGitHubReply;
 
 public sealed record GhResult(int ExitCode, string Stdout, string Stderr);
 
 public interface IGitHubRunner
 {
     Task<GhResult> GetAsync(string apiPath);
-    Task<GhResult> PostJsonAsync(string apiPath, string json);
+    Task<GhResult> SendJsonAsync(string apiPath, string method, string json);
 }
 
 public sealed class GhCliRunner : IGitHubRunner
@@ -18,14 +18,14 @@ public sealed class GhCliRunner : IGitHubRunner
 
     // The body goes through a temp file rather than an argument, so a long reply cannot hit the
     // Windows command line length limit and nothing has to be escaped for a shell.
-    public async Task<GhResult> PostJsonAsync(string apiPath, string json)
+    public async Task<GhResult> SendJsonAsync(string apiPath, string method, string json)
     {
         var temp = Path.Combine(Path.GetTempPath(), $"gavin-reply-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(temp, json);
 
         try
         {
-            return await RunAsync(apiPath, "POST", temp);
+            return await RunAsync(apiPath, method, temp);
         }
         finally
         {

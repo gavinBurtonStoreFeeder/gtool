@@ -41,8 +41,6 @@ public sealed class UpsertBugPlugin : IGavinPlugin
 
     private static IReadOnlyList<AdoField> Fields => AdoFields.Bug.All;
 
-    private const string EmDash = "\u2014";
-
     public async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0)
@@ -97,7 +95,7 @@ public sealed class UpsertBugPlugin : IGavinPlugin
         if (string.IsNullOrEmpty(title))
             return Error("title.txt is empty");
 
-        if (title.Contains(EmDash))
+        if (EmDashGuard.Contains(title))
             return Error("title.txt contains an em dash -- replace it.");
 
         if (!await AssignedToIsValid(dir))
@@ -110,7 +108,7 @@ public sealed class UpsertBugPlugin : IGavinPlugin
             return Error("Create needs description.md -- Repro Steps is required by ADO for Bug work items.");
 
         var descRaw = await File.ReadAllTextAsync(descFile);
-        if (descRaw.Contains(EmDash))
+        if (EmDashGuard.Contains(descRaw))
             return Error($"{descFile} contains an em dash -- replace it.");
 
         var descContent = Path.GetExtension(descFile).Equals(".md", StringComparison.OrdinalIgnoreCase)
@@ -183,7 +181,7 @@ public sealed class UpsertBugPlugin : IGavinPlugin
 
             var raw = await File.ReadAllTextAsync(file);
 
-            if (raw.Contains(EmDash))
+            if (EmDashGuard.Contains(raw))
                 return Error($"{file} contains an em dash -- replace it and re-run.");
 
             var content = FieldContent.ConvertFile(raw, file, expectedFormat);

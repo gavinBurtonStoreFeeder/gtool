@@ -1,10 +1,13 @@
-namespace Gavin.Plugins.GitHubReply;
+namespace Gavin.Sdk;
 
-/// Every reply is a message to a human on Gavin's behalf, so it is signed. The plugin owns this
-/// rather than the caller, because a signature the agent has to remember is one it can forget.
+/// Every comment these plugins post is a message to a human on Gavin's behalf, so it is signed.
+/// The plugin owns this rather than the caller, because a signature the agent has to remember is
+/// one it can forget.
 public static class Signature
 {
     public const string Line = "- Gavin, via Claude Code";
+
+    private const string Wording = "Gavin, via Claude Code";
 
     public static string Apply(string body)
     {
@@ -25,7 +28,7 @@ public static class Signature
                 continue;
             }
 
-            return line.Equals(Line, StringComparison.OrdinalIgnoreCase);
+            return line.TrimStart('-').Trim().Equals(Wording, StringComparison.OrdinalIgnoreCase);
         }
 
         return false;

@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 
-namespace Gavin.Plugins.GitHubReply;
+namespace Gavin.Plugins.UpsertGitHubReply;
 
 public sealed record ReplyOutcome(bool IsSuccess, string Message, string? Url);
 
@@ -23,20 +23,29 @@ public abstract class ReplyTarget
 
     public abstract string PostPath { get; }
 
+    /// Where --update writes. Absent on a conversation, which names no comment to replace.
+    public virtual string? UpdatePath => null;
+
+    /// PATCH for a comment. A submitted review is replaced with PUT, which is the only verb its
+    /// endpoint takes.
+    public virtual string UpdateMethod => "PATCH";
+
     /// The api path of the thing being replied to, for --quote=enable. Absent where there is no
     /// original comment: a bare PR or issue url names a conversation, not something somebody said.
     public virtual string? QuoteSourcePath => null;
 
-    public async Task<ReplyOutcome> PostAsync(IGitHubRunner gh, string body, bool dryRun)
+    public async Task<ReplyOutcome> SendAsync(IGitHubRunner gh, string body, bool dryRun, bool update)
     {
         var json = JsonSerializer.Serialize(new { body });
+        var path = update ? UpdatePath! : PostPath;
+        var method = update ? UpdateMethod : "POST";
 
         if (dryRun)
         {
-            return new ReplyOutcome(true, $"dry run, would POST {PostPath}", null);
+            return new ReplyOutcome(true, $"dry run, would {method} {path}", null);
         }
 
-        var result = await gh.PostJsonAsync(PostPath, json);
+        var result = await gh.SendJsonAsync(path, method, json);
 
         if (result.ExitCode != 0)
         {
@@ -44,7 +53,7 @@ public abstract class ReplyTarget
             return new ReplyOutcome(false, $"gh exited {result.ExitCode}: {detail.Trim()}", null);
         }
 
-        return new ReplyOutcome(true, "reply posted", ReadHtmlUrl(result.Stdout));
+        return new ReplyOutcome(true, update ? "comment updated" : "reply posted", ReadHtmlUrl(result.Stdout));
     }
 
     public async Task<string> BuildQuotedBodyAsync(IGitHubRunner gh, string body)
@@ -143,6 +152,7 @@ public sealed class ReviewCommentTarget : ReplyTarget
     public override string Describe() => $"inline review comment {_commentId} on {Owner}/{Repo}#{_pullNumber}";
     public override bool IsThreaded => true;
     public override string PostPath => $"repos/{Owner}/{Repo}/pulls/{_pullNumber}/comments/{_commentId}/replies";
+    public override string? UpdatePath => $"repos/{Owner}/{Repo}/pulls/comments/{_commentId}";
 }
 
 /// A top level comment on a PR or issue. GitHub has no threading here, so the reply is a new comment.
@@ -161,6 +171,7 @@ public sealed class IssueCommentTarget : ReplyTarget
     public override string Describe() => $"top level comment {_commentId} on {Owner}/{Repo}#{_number}";
     public override bool IsThreaded => false;
     public override string PostPath => $"repos/{Owner}/{Repo}/issues/{_number}/comments";
+    public override string? UpdatePath => $"repos/{Owner}/{Repo}/issues/comments/{_commentId}";
     public override string? QuoteSourcePath => $"repos/{Owner}/{Repo}/issues/comments/{_commentId}";
 }
 
@@ -180,6 +191,8 @@ public sealed class ReviewTarget : ReplyTarget
     public override string Describe() => $"review {_reviewId} on {Owner}/{Repo}#{_pullNumber}";
     public override bool IsThreaded => false;
     public override string PostPath => $"repos/{Owner}/{Repo}/issues/{_pullNumber}/comments";
+    public override string? UpdatePath => $"repos/{Owner}/{Repo}/pulls/{_pullNumber}/reviews/{_reviewId}";
+    public override string UpdateMethod => "PUT";
     public override string? QuoteSourcePath => $"repos/{Owner}/{Repo}/pulls/{_pullNumber}/reviews/{_reviewId}";
 }
 
@@ -216,5 +229,6 @@ public sealed class CommitCommentTarget : ReplyTarget
     public override string Describe() => $"commit comment {_commentId} on {Owner}/{Repo}@{_sha}";
     public override bool IsThreaded => false;
     public override string PostPath => $"repos/{Owner}/{Repo}/commits/{_sha}/comments";
+    public override string? UpdatePath => $"repos/{Owner}/{Repo}/comments/{_commentId}";
     public override string? QuoteSourcePath => $"repos/{Owner}/{Repo}/comments/{_commentId}";
 }

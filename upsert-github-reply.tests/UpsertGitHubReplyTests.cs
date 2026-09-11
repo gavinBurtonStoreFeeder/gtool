@@ -1,8 +1,8 @@
 using FluentAssertions;
-using Gavin.Plugins.GitHubReply;
+using Gavin.Plugins.UpsertGitHubReply;
 using Xunit;
 
-namespace Gavin.Plugins.GitHubReply.Tests;
+namespace Gavin.Plugins.UpsertGitHubReply.Tests;
 
 /// Payload shapes captured from real GitHub responses on 2026-08-26, trimmed of repeated url fields
 /// but keeping the real nesting and, importantly, the real field order: html_url sits after body, so a
@@ -97,11 +97,13 @@ public static class Fixtures
 
 public sealed class FakeGitHub : IGitHubRunner
 {
-    public List<(string Path, string? Json)> Calls { get; } = [];
+    public List<(string Path, string? Method, string? Json)> Calls { get; } = [];
 
     public IEnumerable<string> GetPaths => Calls.Where(c => c.Json is null).Select(c => c.Path);
     public IEnumerable<(string Path, string Json)> Posts =>
         Calls.Where(c => c.Json is not null).Select(c => (c.Path, c.Json!));
+    public IEnumerable<(string Path, string Method, string Json)> Writes =>
+        Calls.Where(c => c.Json is not null).Select(c => (c.Path, c.Method!, c.Json!));
 
     public GhResult PostResult { get; set; } = new(0, Fixtures.ReviewCommentReply, "");
 
@@ -109,13 +111,13 @@ public sealed class FakeGitHub : IGitHubRunner
 
     public Task<GhResult> GetAsync(string apiPath)
     {
-        Calls.Add((apiPath, null));
+        Calls.Add((apiPath, null, null));
         return Task.FromResult(GetResult);
     }
 
-    public Task<GhResult> PostJsonAsync(string apiPath, string json)
+    public Task<GhResult> SendJsonAsync(string apiPath, string method, string json)
     {
-        Calls.Add((apiPath, json));
+        Calls.Add((apiPath, method, json));
         return Task.FromResult(PostResult);
     }
 }
@@ -295,7 +297,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub();
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "hello **there**", dryRun: false);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "hello **there**", dryRun: false, update: false);
 
         outcome.IsSuccess.Should().BeTrue();
         gh.Posts.Should().HaveCount(1);
@@ -308,7 +310,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub();
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "body", dryRun: false);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "body", dryRun: false, update: false);
 
         outcome.Url.Should().Be("https://github.com/StoreFeeder/sfclassic-service/pull/1501#discussion_r3862433262",
             "html_url has to be read out of the real response, where it sits after body and _links");
@@ -319,7 +321,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub();
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "body", dryRun: true);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "body", dryRun: true, update: false);
 
         outcome.IsSuccess.Should().BeTrue();
         gh.Calls.Should().BeEmpty("a dry run that quietly posts is the worst bug this tool could have");
@@ -331,7 +333,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub { PostResult = new GhResult(1, "", Fixtures.NotFoundStderr) };
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "body", dryRun: false);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "body", dryRun: false, update: false);
 
         outcome.IsSuccess.Should().BeFalse();
         outcome.Message.Should().Contain("HTTP 404");
@@ -343,7 +345,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub { PostResult = new GhResult(1, "gh said something on stdout", "") };
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "body", dryRun: false);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "body", dryRun: false, update: false);
 
         outcome.IsSuccess.Should().BeFalse();
         outcome.Message.Should().Contain("gh said something on stdout");
@@ -354,7 +356,7 @@ public class PostingTests
     {
         var gh = new FakeGitHub { PostResult = new GhResult(0, "not json", "") };
 
-        var outcome = await Target(ThreadedUrl).PostAsync(gh, "body", dryRun: false);
+        var outcome = await Target(ThreadedUrl).SendAsync(gh, "body", dryRun: false, update: false);
 
         outcome.IsSuccess.Should().BeTrue();
         outcome.Url.Should().BeNull();
@@ -434,75 +436,6 @@ public class PostingTests
     }
 }
 
-public class SignatureTests
-{
-    [Fact]
-    public void AnUnsignedBodyGetsSigned()
-    {
-        Signature.Apply("the answer").Should().Be("the answer\n\n- Gavin, via Claude Code\n");
-    }
-
-    [Fact]
-    public void TheSignatureIsSeparatedByABlankLine()
-    {
-        var signed = Signature.Apply("line one\nline two");
-
-        signed.Should().Be("line one\nline two\n\n- Gavin, via Claude Code\n");
-    }
-
-    [Theory]
-    [InlineData("the answer\n\n- Gavin, via Claude Code")]
-    [InlineData("the answer\n\n- Gavin, via Claude Code\n")]
-    [InlineData("the answer\n\n- Gavin, via Claude Code\n\n\n")]
-    [InlineData("the answer\r\n\r\n- Gavin, via Claude Code\r\n")]
-    [InlineData("the answer\n\n  - Gavin, via Claude Code  ")]
-    [InlineData("the answer\n\n- gavin, VIA claude code")]
-    public void AnAlreadySignedBodyIsNotSignedTwice(string body)
-    {
-        var signed = Signature.Apply(body);
-
-        CountOccurrences(signed, "via Claude Code").Should().Be(1);
-    }
-
-    [Fact]
-    public void ASignatureInsideAQuotedBlockDoesNotCountAsSigned()
-    {
-        var body = "> @neil wrote:\n> Done in abc1234.\n>\n> - Gavin, via Claude Code\n\nmy new answer";
-
-        var signed = Signature.Apply(body);
-
-        signed.Should().EndWith("- Gavin, via Claude Code\n");
-        signed.Should().Contain("> - Gavin, via Claude Code", "the quoted one is left alone");
-        CountOccurrences(signed, "via Claude Code").Should().Be(2, "one quoted, one ours");
-    }
-
-    [Fact]
-    public void TrailingWhitespaceIsTidiedRatherThanSignedAround()
-    {
-        Signature.Apply("the answer\n\n\n   \n").Should().Be("the answer\n\n- Gavin, via Claude Code\n");
-    }
-
-    [Fact]
-    public void TheSignatureUsesAPlainHyphenNotAnEmDash()
-    {
-        Signature.Line.Should().StartWith("- ");
-        Signature.Line.Should().NotContain("—");
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-        while (index >= 0)
-        {
-            count++;
-            index = haystack.IndexOf(needle, index + needle.Length, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return count;
-    }
-}
-
 public class PluginTests : IDisposable
 {
     private readonly List<string> _tempFiles = [];
@@ -533,7 +466,7 @@ public class PluginTests : IDisposable
     public async Task AThreadedReplyIsPostedToTheReplyEndpoint()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -549,7 +482,7 @@ public class PluginTests : IDisposable
     public async Task QuotingIsOffUnlessAskedFor()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
@@ -564,7 +497,7 @@ public class PluginTests : IDisposable
     public async Task QuoteEnableFetchesTheOriginal()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
@@ -580,7 +513,7 @@ public class PluginTests : IDisposable
     public async Task QuoteEnableOnAThreadedTargetIsIgnoredWithoutAFetch()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -599,7 +532,7 @@ public class PluginTests : IDisposable
     public async Task QuoteCanBeTurnedOffExplicitly(string flag)
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
@@ -618,7 +551,7 @@ public class PluginTests : IDisposable
     public async Task AnUnknownQuoteValueIsRefusedRatherThanTreatedAsOff(string flag)
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
@@ -634,7 +567,7 @@ public class PluginTests : IDisposable
     public async Task ADryRunThroughThePluginPostsNothing()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -650,7 +583,7 @@ public class PluginTests : IDisposable
     public async Task AMissingBodyFileIsRefusedBeforeAnyCall()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -665,7 +598,7 @@ public class PluginTests : IDisposable
     public async Task AnEmptyBodyFileIsRefused()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -680,7 +613,7 @@ public class PluginTests : IDisposable
     public async Task AnUnusableUrlIsRefusedBeforeAnyCall()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/releases/tag/v1",
@@ -697,7 +630,7 @@ public class PluginTests : IDisposable
     public async Task MissingRequiredArgumentsAreRefused(string onlyArg)
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         (await plugin.RunAsync([onlyArg])).Should().Be(1);
         gh.Calls.Should().BeEmpty();
@@ -707,7 +640,7 @@ public class PluginTests : IDisposable
     public async Task AnUnrecognisedArgumentIsRefusedRatherThanIgnored()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -723,7 +656,7 @@ public class PluginTests : IDisposable
     public async Task AGhFailureSurfacesAsANonZeroExit()
     {
         var gh = new FakeGitHub { PostResult = new GhResult(1, "", "HTTP 403") };
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -737,7 +670,7 @@ public class PluginTests : IDisposable
     public async Task ThePostedBodyIsSignedByThePluginNotTheCaller()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -751,7 +684,7 @@ public class PluginTests : IDisposable
     public async Task ACallerWhoSignedTheirOwnBodyDoesNotGetTwoSignatures()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
@@ -768,7 +701,7 @@ public class PluginTests : IDisposable
     public async Task TheSignatureGoesBelowTheQuoteNotAboveIt()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
@@ -787,7 +720,7 @@ public class PluginTests : IDisposable
     public async Task ADryRunIsStillSignedSoWhatYouReviewIsWhatWouldGoOut()
     {
         var gh = new FakeGitHub();
-        var plugin = new GitHubReplyPlugin(gh);
+        var plugin = new UpsertGitHubReplyPlugin(gh);
         var original = Console.Out;
         using var captured = new StringWriter();
         Console.SetOut(captured);
@@ -813,18 +746,171 @@ public class PluginTests : IDisposable
     [Fact]
     public void ThePluginHasAParameterlessConstructorForTheLoader()
     {
-        typeof(GitHubReplyPlugin).GetConstructor(Type.EmptyTypes)
+        typeof(UpsertGitHubReplyPlugin).GetConstructor(Type.EmptyTypes)
             .Should().NotBeNull("PluginLoader uses Activator.CreateInstance");
     }
 
     [Fact]
     public void TheCommandAndHelpAreWiredUp()
     {
-        var plugin = new GitHubReplyPlugin(new FakeGitHub());
+        var plugin = new UpsertGitHubReplyPlugin(new FakeGitHub());
 
-        plugin.Command.Should().Be("github-reply");
+        plugin.Command.Should().Be("upsert-github-reply");
         plugin.Description.Should().NotBeNullOrWhiteSpace();
         plugin.HelpText.Should().Contain("--quote=enable");
+        plugin.HelpText.Should().Contain("--update");
         plugin.HelpText.Should().Contain("discussion_r");
+    }
+}
+
+public class UpdateTests : IDisposable
+{
+    private readonly List<string> _tempFiles = [];
+
+    private string BodyFile(string content)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"reply-test-{Guid.NewGuid():N}.md");
+        File.WriteAllText(path, content);
+        _tempFiles.Add(path);
+        return path;
+    }
+
+    public void Dispose()
+    {
+        foreach (var file in _tempFiles)
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private async Task<FakeGitHub> Update(string url, params string[] extra)
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+        string[] args = ["url=" + url, $"body={BodyFile("the correction")}", "--update", .. extra];
+
+        var exit = await plugin.RunAsync(args);
+
+        exit.Should().Be(0);
+        return gh;
+    }
+
+    [Fact]
+    public async Task AnInlineReviewCommentIsPatchedInPlaceRatherThanRepliedTo()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/pull/1#discussion_r9");
+
+        var write = gh.Writes.Single();
+        write.Path.Should().Be("repos/StoreFeeder/x/pulls/comments/9");
+        write.Method.Should().Be("PATCH");
+        write.Path.Should().NotContain("replies", "--update corrects the comment, it does not answer it");
+    }
+
+    [Fact]
+    public async Task AnIssueCommentIsPatchedAtItsOwnId()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/pull/1#issuecomment-9");
+
+        var write = gh.Writes.Single();
+        write.Path.Should().Be("repos/StoreFeeder/x/issues/comments/9");
+        write.Method.Should().Be("PATCH");
+    }
+
+    [Fact]
+    public async Task AnIssueUrlCommentIsPatchedTheSameWayAPullOneIs()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/issues/4#issuecomment-9");
+
+        gh.Writes.Single().Path.Should().Be("repos/StoreFeeder/x/issues/comments/9");
+    }
+
+    [Fact]
+    public async Task ASubmittedReviewIsReplacedWithPutBecauseThatIsTheOnlyVerbItsEndpointTakes()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/pull/1#pullrequestreview-9");
+
+        var write = gh.Writes.Single();
+        write.Path.Should().Be("repos/StoreFeeder/x/pulls/1/reviews/9");
+        write.Method.Should().Be("PUT");
+    }
+
+    [Fact]
+    public async Task ACommitCommentIsPatchedAtTheRepoLevelPath()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/commit/abc1234#commitcomment-9");
+
+        var write = gh.Writes.Single();
+        write.Path.Should().Be("repos/StoreFeeder/x/comments/9");
+        write.Method.Should().Be("PATCH");
+    }
+
+    [Fact]
+    public async Task TheReplacementBodyIsSigned()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/pull/1#discussion_r9");
+
+        gh.Writes.Single().Json.Should().Contain("- Gavin, via Claude Code");
+    }
+
+    [Theory]
+    [InlineData("https://github.com/StoreFeeder/x/pull/1")]
+    [InlineData("https://github.com/StoreFeeder/x/issues/4")]
+    public async Task AConversationUrlIsRefusedBecauseThereIsNoCommentToReplace(string url)
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+
+        var exit = await plugin.RunAsync([$"url={url}", $"body={BodyFile("the correction")}", "--update"]);
+
+        exit.Should().Be(1);
+        gh.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task QuotingIsIgnoredUnderUpdateRatherThanQuotingTheCommentIntoItself()
+    {
+        var gh = await Update("https://github.com/StoreFeeder/x/pull/1#issuecomment-9", "--quote=enable");
+
+        gh.GetPaths.Should().BeEmpty("nothing is fetched to quote");
+        gh.Writes.Single().Json.Should().NotContain("wrote:");
+    }
+
+    [Fact]
+    public async Task ADryRunUnderUpdateWritesNothing()
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+
+        var exit = await plugin.RunAsync([
+            "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
+            $"body={BodyFile("the correction")}",
+            "--update",
+            "--dry-run"
+        ]);
+
+        exit.Should().Be(0);
+        gh.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task WithoutTheFlagTheSameUrlStillReplies()
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+
+        await plugin.RunAsync([
+            "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
+            $"body={BodyFile("the answer")}"
+        ]);
+
+        var write = gh.Writes.Single();
+        write.Path.Should().Be("repos/StoreFeeder/x/pulls/1/comments/9/replies");
+        write.Method.Should().Be("POST");
     }
 }
