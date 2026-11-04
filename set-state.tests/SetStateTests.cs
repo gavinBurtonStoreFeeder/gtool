@@ -1,5 +1,7 @@
 using FluentAssertions;
+using Gavin.Lib;
 using Gavin.Plugins.SetState;
+using Gavin.Sdk;
 using Xunit;
 
 namespace SetState.Tests;
@@ -20,6 +22,12 @@ internal sealed class FakeAz : IAzRunner
     public HashSet<string> FailShowFor { get; } = [];
     public HashSet<string> FailStatesForType { get; } = [];
 
+    public Dictionary<string, (string Pii, string Dpia)> PiiByItem { get; } = [];
+
+    public HashSet<string> FailFieldListForType { get; } = [];
+
+    public string? FailUpdateWith { get; set; }
+
     public Task<AzResult> RunAsync(params string[] args)
     {
         Calls.Add(args);
@@ -39,10 +47,22 @@ internal sealed class FakeAz : IAzRunner
                 : new AzResult(1, "", $"no fixture states for {type}");
         }
 
+        if (args.Contains("workitemtypesfield"))
+        {
+            var type = TypeRouteParameter(args);
+            if (FailFieldListForType.Contains(type))
+                return new AzResult(1, "", "TF400813: no access to the process");
+
+            return new AzResult(0, Fixtures.TypeFieldsJson(type), "");
+        }
+
         var id = ValueAfter(args, "--id") ?? "";
 
         if (args.Contains("update"))
         {
+            if (FailUpdateWith is not null)
+                return new AzResult(1, "", FailUpdateWith);
+
             var landed = ForceLandedState ?? ValueAfter(args, "--state") ?? "";
             var existing = Items.TryGetValue(id, out var item) ? item : (Type: "Bug", Title: "a bug", State: "New");
             return new AzResult(0, Fixtures.WorkItem(existing.Type, existing.Title, landed), "");
@@ -54,7 +74,8 @@ internal sealed class FakeAz : IAzRunner
         if (!Items.TryGetValue(id, out var found))
             return new AzResult(1, "", $"no fixture work item for {id}");
 
-        return new AzResult(0, Fixtures.WorkItem(found.Type, found.Title, found.State), "");
+        var pii = PiiByItem.TryGetValue(id, out var answers) ? answers : (Pii: "", Dpia: "");
+        return new AzResult(0, Fixtures.WorkItem(found.Type, found.Title, found.State, pii.Pii, pii.Dpia), "");
     }
 
     private static string? ValueAfter(string[] args, string flag)
@@ -78,11 +99,23 @@ internal sealed class FakeAz : IAzRunner
     public IEnumerable<string[]> StateListCalls =>
         Calls.Where(call => call.Contains("workitemtypestates"));
 
+    public IEnumerable<string[]> FieldListCalls =>
+        Calls.Where(call => call.Contains("workitemtypesfield"));
+
     public static FakeAz WithBug(string id, string state)
     {
         var az = new FakeAz();
         az.Items[id] = ("Bug", "a bug", state);
         az.StatesByType["Bug"] = Fixtures.BugStatesJson;
+        return az;
+    }
+
+    public static FakeAz WithPbi(string id, string state, string pii = "", string dpia = "")
+    {
+        var az = new FakeAz();
+        az.Items[id] = ("Product Backlog Item", "a story", state);
+        az.StatesByType["Product Backlog Item"] = Fixtures.PbiStatesJson;
+        az.PiiByItem[id] = (pii, dpia);
         return az;
     }
 }
@@ -531,18 +564,531 @@ public class RenderTests
             .Should().Be("FAIL AB#120533: nope");
 }
 
+public class PiiAnswerParsingTests
+{
+    [Theory]
+    [InlineData("yes", "yes")]
+    [InlineData("YES", "yes")]
+    [InlineData("Yes", "yes")]
+    [InlineData("  yes  ", "yes")]
+    [InlineData("no", "no")]
+    [InlineData("NO", "no")]
+    [InlineData("  No ", "no")]
+    public void NormalisesAnyCasingOntoWhatThePicklistStores(string typed, string stored)
+    {
+        var answers = SetStatePlugin.BuildAnswers(typed, null, null, out _);
+
+        answers!.PiiAffected.Should().Be(stored);
+    }
+
+    [Theory]
+    [InlineData("y")]
+    [InlineData("true")]
+    [InlineData("1")]
+    [InlineData("maybe")]
+    [InlineData("")]
+    [InlineData("yes please")]
+    public void RefusesAnythingTheStrictPicklistWouldReject(string typed)
+    {
+        var answers = SetStatePlugin.BuildAnswers(typed, null, null, out var error);
+
+        answers.Should().BeNull();
+        error.Should().Contain("--pii");
+        error.Should().Contain("no, yes", "the valid list is what makes the refusal actionable");
+    }
+
+    [Fact]
+    public void ReportsABadPiiAndABadDpiaTogether()
+    {
+        SetStatePlugin.BuildAnswers("nope", "perhaps", null, out var error);
+
+        error.Should().Contain("--pii");
+        error.Should().Contain("--dpia-required");
+    }
+
+    [Fact]
+    public void RefusesAnEmDashInTheSummary()
+    {
+        var answers = SetStatePlugin.BuildAnswers("no", null, $"a decision {EmDashGuard.EmDash} made", out var error);
+
+        answers.Should().BeNull();
+        error.Should().Contain("em dash");
+    }
+
+    [Fact]
+    public void ConvertsTheSummaryToHtml()
+    {
+        var answers = SetStatePlugin.BuildAnswers(null, null, "Stores a customer email.", out _);
+
+        answers!.DpiaDecisionSummary.Should().Contain("<p>").And.Contain("Stores a customer email.");
+    }
+
+    [Fact]
+    public void NothingSuppliedIsNotAnError()
+    {
+        var answers = SetStatePlugin.BuildAnswers(null, null, null, out var error);
+
+        answers.Should().NotBeNull();
+        answers!.AnyGiven.Should().BeFalse();
+        error.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("--pii=yes", "--pii", "yes")]
+    [InlineData("--dpia-required=no", "--dpia-required", "no")]
+    [InlineData("--to=Code Review", "--to", "Code Review")]
+    [InlineData("--PII=yes", "--pii", "yes")]
+    [InlineData("--dry-run", "--dry-run", null)]
+    [InlineData("120533", "120533", null)]
+    public void SplitsBothFlagForms(string arg, string expectedFlag, string? expectedValue)
+    {
+        var (flag, value) = SetStatePlugin.SplitFlag(arg);
+
+        flag.Should().Be(expectedFlag);
+        value.Should().Be(expectedValue);
+    }
+}
+
+public class PiiPreflightTests
+{
+    public static IEnumerable<object[]> EveryStateThatDemandsPii() =>
+        AdoPiiRules.StatesRequiringPii.Select(state => new object[] { state });
+
+    [Theory]
+    [MemberData(nameof(EveryStateThatDemandsPii))]
+    public async Task RefusesAndWritesNothingWhenTheStateNeedsPiiAndNobodyAnswered(string state)
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], state, dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Failed);
+        outcomes[0].Message.Should().Contain("--pii");
+        az.UpdateCalls.Should().BeEmpty("a transition the process will refuse must never reach az");
+    }
+
+    [Theory]
+    [InlineData("Done")]
+    [InlineData("Removed")]
+    [InlineData("New")]
+    [InlineData("Awaiting Refinement")]
+    public async Task AStateThatDoesNotDemandPiiMovesWithoutOne(string state)
+    {
+        var az = FakeAz.WithPbi("120533", "In Progress");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], state, dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Moved);
+        az.FieldListCalls.Should().BeEmpty("nothing about this transition depends on the PII fields");
+    }
+
+    [Fact]
+    public async Task AnAnswerAlreadyOnTheItemIsEnough()
+    {
+        var az = FakeAz.WithPbi("120533", "New", pii: "no");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Moved);
+        var update = az.UpdateCalls.Should().ContainSingle().Subject;
+        update.Should().NotContain("--fields", "the answer is already there, so rewriting it is a revision for nothing");
+    }
+
+    [Fact]
+    public async Task PiiYesWithoutADpiaAnswerIsRefused()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers(PiiAffected: "yes"));
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Failed);
+        outcomes[0].Message.Should().Contain("--dpia-required");
+        az.UpdateCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PiiNoNeedsNoDpiaAnswer()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers(PiiAffected: "no"));
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Moved);
+    }
+
+    [Fact]
+    public async Task FailedTestingDemandsADpiaAnswerOnlyOncePiiIsYes()
+    {
+        var withPii = FakeAz.WithPbi("120533", "Testing", pii: "yes");
+        var refused = await new SetStatePlugin(withPii).ApplyAsync(["120533"], "Failed Testing", dryRun: false);
+
+        refused[0].Kind.Should().Be(OutcomeKind.Failed);
+        refused[0].Message.Should().Contain("--dpia-required");
+
+        var withoutPii = FakeAz.WithPbi("120533", "Testing");
+        var allowed = await new SetStatePlugin(withoutPii).ApplyAsync(["120533"], "Failed Testing", dryRun: false);
+
+        allowed[0].Kind.Should().Be(OutcomeKind.Moved, "Failed Testing never demands the PII answer itself");
+    }
+
+    [Fact]
+    public async Task WritesTheAnswersInTheSamePatchAsTheState()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers("yes", "yes", "<p>Stores a customer email.</p>"));
+
+        var update = az.UpdateCalls.Should().ContainSingle("one patch, one revision").Subject;
+        update.Should().ContainInConsecutiveOrder("--state", "Code Review");
+        update.Should().Contain($"{AdoFields.Pbi.PiiAffected.RefName}=yes");
+        update.Should().Contain($"{AdoFields.Pbi.DpiaRequired.RefName}=yes");
+        update.Should().Contain($"{AdoFields.Pbi.DpiaDecisionSummary.RefName}=<p>Stores a customer email.</p>");
+    }
+
+    [Fact]
+    public async Task PutsEveryFieldBehindASingleFieldsFlag()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers("yes", "yes", "<p>x</p>"));
+
+        var update = az.UpdateCalls.Single();
+        update.Count(arg => arg == "--fields").Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ADryRunAnswersNothingAndWritesNothing()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: true,
+            new PiiAnswers("no"));
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.WouldMove);
+        outcomes[0].Message.Should().Contain("pii-affected");
+        az.UpdateCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ATypeWithoutThePiiFieldsIsNeverRefusedForThem()
+    {
+        var az = new FakeAz();
+        az.Items["120600"] = ("Feature", "a feature", "New");
+        az.StatesByType["Feature"] = Fixtures.FeatureStatesJson;
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120600"], "In Progress", dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Moved);
+        az.UpdateCalls.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task FetchesTheFieldListOncePerTypeNotOncePerItem()
+    {
+        var az = new FakeAz();
+        az.StatesByType["Product Backlog Item"] = Fixtures.PbiStatesJson;
+        var ids = new[] { "120001", "120002", "120003" };
+        foreach (var id in ids)
+        {
+            az.Items[id] = ("Product Backlog Item", "a story", "New");
+            az.PiiByItem[id] = ("no", "");
+        }
+
+        var plugin = new SetStatePlugin(az);
+
+        await plugin.ApplyAsync(ids, "Code Review", dryRun: false);
+
+        az.FieldListCalls.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task AnUnreadableFieldListLetsTheTransitionProceed()
+    {
+        var az = FakeAz.WithPbi("120533", "New");
+        az.FailFieldListForType.Add("Product Backlog Item");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Moved);
+    }
+
+    [Fact]
+    public async Task AnswersAreStillWrittenWhenTheItemIsAlreadyInTheTargetState()
+    {
+        var az = FakeAz.WithPbi("120533", "Code Review", pii: "no");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers(PiiAffected: "yes", DpiaRequired: "yes"));
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.AlreadyThere);
+        var update = az.UpdateCalls.Should().ContainSingle().Subject;
+        update.Should().NotContain("--state", "the state is not changing, so it has no business in the patch");
+        update.Should().Contain($"{AdoFields.Pbi.PiiAffected.RefName}=yes");
+    }
+
+    [Fact]
+    public async Task AddsNoRevisionWhenTheAnswersAlreadyMatch()
+    {
+        var az = FakeAz.WithPbi("120533", "Code Review", pii: "no");
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false,
+            new PiiAnswers(PiiAffected: "no"));
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.AlreadyThere);
+        az.UpdateCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AnAzRefusalAboutPiiSaysWhichFlagsToAdd()
+    {
+        var az = FakeAz.WithPbi("120533", "New", pii: "no");
+        az.FailUpdateWith = $"TF401320: Rule Error: {AdoFields.Pbi.DpiaRequired.Label} is required";
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Failed);
+        outcomes[0].Message.Should().Contain("--dpia-required");
+    }
+
+    [Fact]
+    public void AnUnrelatedAzErrorIsLeftAlone() =>
+        SetStatePlugin.WithPiiHint("TF401232: Work item does not exist", Fixtures.PbiTypeFields)
+            .Should().Be("TF401232: Work item does not exist");
+
+    [Fact]
+    public void NoPiiHintOnATypeWithoutTheFields() =>
+        SetStatePlugin.WithPiiHint($"Rule Error for field {AdoFields.Pbi.DpiaRequired.Label}", Fixtures.BugTypeFields)
+            .Should().NotContain("--pii");
+}
+
+public class RuleErrorTranslationTests
+{
+    [Theory]
+    [InlineData("ERROR: TF401320: Rule Error for field Acceptance Criteria. Error code: Required, InvalidEmpty.", "Acceptance Criteria")]
+    [InlineData("TF401320: Rule Error for field Environment. Error code: Required", "Environment")]
+    [InlineData("Rule Error for field Dpia Required.", "Dpia Required")]
+    public void ReadsTheFieldNameAdoNamed(string azError, string expected)
+    {
+        var ruleError = SetStatePlugin.ReadRuleError(azError);
+
+        ruleError.NamesAField.Should().BeTrue();
+        ruleError.FieldName.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("TF401232: Work item does not exist")]
+    [InlineData("")]
+    [InlineData("Rule Error for field ")]
+    [InlineData("something else entirely")]
+    public void SaysItNamedNoFieldWhenItDidNot(string azError) =>
+        SetStatePlugin.ReadRuleError(azError).NamesAField.Should().BeFalse();
+
+    [Fact]
+    public void OnAPbiAcceptanceCriteriaMeansTheDevResolutionKey()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "ERROR: TF401320: Rule Error for field Acceptance Criteria. Error code: Required, InvalidEmpty.",
+            "Product Backlog Item",
+            Fixtures.PbiTypeFields);
+
+        explanation.IsEstablished.Should().BeTrue();
+        explanation.Text.Should().Contain("Microsoft.VSTS.Common.AcceptanceCriteria");
+        explanation.Text.Should().Contain("dev-resolution");
+        explanation.Text.Should().Contain("Dev Resolution");
+        explanation.Text.Should().NotContain("SFScrum.Testing");
+    }
+
+    [Fact]
+    public void OnABugTheSameErrorMeansTheAcceptanceCriteriaKey()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "ERROR: TF401320: Rule Error for field Acceptance Criteria. Error code: Required, InvalidEmpty.",
+            "Bug",
+            Fixtures.BugTypeFields);
+
+        explanation.IsEstablished.Should().BeTrue();
+        explanation.Text.Should().Contain("acceptance-criteria");
+        explanation.Text.Should().NotContain("dev-resolution");
+    }
+
+    [Fact]
+    public void OnAPbiTestingIsTheAcceptanceCriteriaKey()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Testing. Error code: Required",
+            "Product Backlog Item",
+            Fixtures.PbiTypeFields);
+
+        explanation.Text.Should().Contain("SFScrum.Testing");
+        explanation.Text.Should().Contain("acceptance-criteria");
+    }
+
+    [Fact]
+    public void ClaimsNothingWhenTheTypeDeclaresNoSuchField()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Testing. Error code: Required",
+            "Bug",
+            Fixtures.BugTypeFields);
+
+        explanation.IsEstablished.Should().BeFalse();
+        explanation.Text.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ClaimsNothingWhenTheFieldListCouldNotBeRead()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Acceptance Criteria. Error code: Required",
+            "Product Backlog Item",
+            []);
+
+        explanation.IsEstablished.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ClaimsNothingWhenTheErrorIsNotARuleError() =>
+        SetStatePlugin.ExplainRuleError("TF401232: Work item does not exist", "Product Backlog Item", Fixtures.PbiTypeFields)
+            .IsEstablished.Should().BeFalse();
+
+    [Fact]
+    public void NamesTheReferenceNameButNoKeyWhenGavinHasNone()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Environment. Error code: Required",
+            "Product Backlog Item",
+            Fixtures.PbiTypeFields);
+
+        explanation.IsEstablished.Should().BeTrue();
+        explanation.Text.Should().Contain("Custom.Environment");
+        explanation.Text.Should().Contain("no key");
+    }
+
+    [Fact]
+    public void ReportsBothWhenOneNameCoversTwoFields()
+    {
+        var ambiguous = new List<AdoTypeField>
+        {
+            new("Duplicate", "Custom.FirstDuplicate"),
+            new("Duplicate", "Custom.SecondDuplicate"),
+        };
+
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Duplicate. Error code: Required", "Product Backlog Item", ambiguous);
+
+        explanation.Text.Should().Contain("Custom.FirstDuplicate");
+        explanation.Text.Should().Contain("Custom.SecondDuplicate");
+    }
+
+    [Fact]
+    public void AnUnknownWorkItemTypeClaimsNoKey()
+    {
+        var explanation = SetStatePlugin.ExplainRuleError(
+            "Rule Error for field Acceptance Criteria. Error code: Required",
+            "Security Defect",
+            Fixtures.PbiTypeFields);
+
+        explanation.Text.Should().Contain("no key");
+        explanation.Text.Should().NotContain("dev-resolution");
+    }
+
+    [Fact]
+    public async Task TheFailureMessageCarriesTheTranslation()
+    {
+        var az = FakeAz.WithPbi("120533", "New", pii: "no");
+        az.FailUpdateWith = "ERROR: TF401320: Rule Error for field Acceptance Criteria. Error code: Required, InvalidEmpty.";
+        var plugin = new SetStatePlugin(az);
+
+        var outcomes = await plugin.ApplyAsync(["120533"], "Code Review", dryRun: false);
+
+        outcomes[0].Kind.Should().Be(OutcomeKind.Failed);
+        outcomes[0].Message.Should().Contain("Rule Error for field Acceptance Criteria");
+        outcomes[0].Message.Should().Contain("dev-resolution");
+    }
+}
+
 internal static class Fixtures
 {
-    public static string WorkItem(string type, string title, string state) => $$"""
-        {
-          "id": 120533,
-          "fields": {
-            "System.WorkItemType": "{{type}}",
-            "System.Title": "{{title}}",
-            "System.State": "{{state}}"
-          }
-        }
-        """;
+    public static string WorkItem(string type, string title, string state, string pii = "", string dpia = "")
+    {
+        var extra = "";
+        if (!string.IsNullOrEmpty(pii))
+            extra += $",\n    \"{AdoFields.Pbi.PiiAffected.RefName}\": \"{pii}\"";
+        if (!string.IsNullOrEmpty(dpia))
+            extra += $",\n    \"{AdoFields.Pbi.DpiaRequired.RefName}\": \"{dpia}\"";
+
+        return $$"""
+            {
+              "id": 120533,
+              "fields": {
+                "System.WorkItemType": "{{type}}",
+                "System.Title": "{{title}}",
+                "System.State": "{{state}}"{{extra}}
+              }
+            }
+            """;
+    }
+
+    public static readonly List<AdoTypeField> PbiTypeFields =
+    [
+        new("Title", "System.Title"),
+        new("Acceptance Criteria", "Microsoft.VSTS.Common.AcceptanceCriteria"),
+        new("Testing", "SFScrum.Testing"),
+        new("Resolution", "Microsoft.VSTS.Common.Resolution"),
+        new("Environment", "Custom.Environment"),
+        new(AdoFields.Pbi.PiiAffected.Label, AdoFields.Pbi.PiiAffected.RefName),
+        new(AdoFields.Pbi.DpiaRequired.Label, AdoFields.Pbi.DpiaRequired.RefName),
+    ];
+
+    public static readonly List<AdoTypeField> BugTypeFields =
+    [
+        new("Title", "System.Title"),
+        new("Acceptance Criteria", "Microsoft.VSTS.Common.AcceptanceCriteria"),
+        new("Repro Steps", "Microsoft.VSTS.TCM.ReproSteps"),
+    ];
+
+    public static readonly List<AdoTypeField> FeatureTypeFields =
+    [
+        new("Title", "System.Title"),
+        new("Acceptance Criteria", "Microsoft.VSTS.Common.AcceptanceCriteria"),
+    ];
+
+    public static List<AdoTypeField> TypeFieldsFor(string type) => type switch
+    {
+        "Product Backlog Item" => PbiTypeFields,
+        "Bug" => BugTypeFields,
+        _ => FeatureTypeFields,
+    };
+
+    public static string TypeFieldsJson(string type)
+    {
+        var rows = TypeFieldsFor(type)
+            .Select(field => $$"""{"name": "{{field.Name}}", "referenceName": "{{field.RefName}}"}""");
+
+        return $$"""
+            {
+              "count": {{TypeFieldsFor(type).Count}},
+              "value": [{{string.Join(",", rows)}}]
+            }
+            """;
+    }
 
     public static string StatesJsonFor(string type) => type switch
     {

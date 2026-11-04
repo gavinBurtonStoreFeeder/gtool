@@ -9,7 +9,7 @@ public static class WorkItemLinkGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex BranchNumberPattern = new(
-        @"AB#(\d+)",
+        @"(?<![0-9A-Za-z])AB[#-](\d+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex LeadingNumberPattern = new(
