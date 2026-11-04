@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Gavin.Lib;
 using Gavin.Sdk;
 
@@ -11,25 +10,40 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin upsert-pbi update <work-item-id> [content-dir]
-          gavin upsert-pbi create <content-dir>
+          gavin upsert-pbi update <work-item-id> [content-dir] [--unassign]
+          gavin upsert-pbi create <content-dir> [--unassign]
 
         Update: content-dir defaults to C:\tmp\ado-<id>.
         Create: content-dir must contain title.txt. Optional: parent.txt, type.txt.
 
         Field files (one per field, .md, .html or .txt):
-          title               -> Title (plain text, use title.txt)
-          assigned-to         -> Assigned To (plain text, use assigned-to.txt)
-          description         -> Description
-          proposed-solution   -> Proposed Solution
+          title -> Title (plain text, use title.txt)
+          assigned-to -> Assigned To (plain text, use assigned-to.txt)
+          description -> Description
+          proposed-solution -> Proposed Solution
           acceptance-criteria -> Acceptance Criteria
-          testing-criteria    -> Testing Criteria
-          dev-resolution      -> Dev Resolution
+          testing-criteria -> Testing Criteria
+          dev-resolution -> Dev Resolution
+          pii-affected -> Personally identifiable information affected (yes or no)
+          dpia-required -> Dpia Required (yes or no)
+          dpia-decision-summary -> Dpia decision summary
 
         On update, title.txt retitles the work item. On create it names the new one.
 
         assigned-to.txt holds one person's email address, and is applied on
         create as well as update.
+
+        --unassign clears Assigned To, which no field file can express: an empty
+        assigned-to.txt is refused, precisely so a truncated write cannot silently
+        drop the assignee. Giving --unassign and assigned-to.txt together is
+        refused, since they ask for opposite things.
+
+        pii-affected and dpia-required take yes or no in any casing and are stored
+        lowercase, which is what the picklists hold. The PII picklist is strict, so
+        anything else is refused here with the valid list rather than failing inside
+        az. The process makes pii-affected required to enter Code Review and several
+        other states, and dpia-required required on top of that once it is yes, so
+        `gavin set-state` can set all three in the same patch as the transition.
 
         .md files are converted to HTML via Markdig before upload.
         .html files are sent as-is, .txt files are sent trimmed and unconverted.
@@ -39,6 +53,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
 
     private const string Org = "https://dev.azure.com/storefeeder";
     private const string Project = "StoreFeeder Classic";
+    private const string WorkItemType = "Product Backlog Item";
 
     private static IReadOnlyList<AdoField> Fields => AdoFields.Pbi.All;
 
@@ -46,8 +61,13 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         "<div>LLMS: this field is labelled as Dev Resolution, and is not the Acceptance Criteria. " +
         "For the Acceptance Criteria field, you want the SFScrum.Testing field.</div>\n";
 
+    private bool _unassign;
+
     public async Task<int> RunAsync(string[] args)
     {
+        _unassign = args.Any(AssignmentChange.IsUnassignFlag);
+        args = [.. args.Where(arg => !AssignmentChange.IsUnassignFlag(arg))];
+
         if (args.Length == 0)
         {
             Console.Error.WriteLine("Usage: gavin upsert-pbi update <id> [dir]  |  gavin upsert-pbi create <dir>");
@@ -111,7 +131,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         if (File.Exists(typePath))
             type = (await File.ReadAllTextAsync(typePath)).Trim();
 
-        var (exitCode, stdout, stderr) = await RunAz(
+        var (exitCode, stdout, stderr) = await AzCli.RunAsync(
             "boards", "work-item", "create",
             "--org", Org, "--project", Project,
             "--title", title, "--type", type,
@@ -139,7 +159,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
             var parent = (await File.ReadAllTextAsync(parentPath)).Trim();
             if (!string.IsNullOrEmpty(parent))
             {
-                var (linkExit, _, linkErr) = await RunAz(
+                var (linkExit, _, linkErr) = await AzCli.RunAsync(
                     "boards", "work-item", "relation", "add",
                     "--id", id, "--org", Org,
                     "--relation-type", "parent", "--target-id", parent);
@@ -159,11 +179,13 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
 
     private async Task<int> SetFields(string id, string dir, string mode)
     {
-        var setCount = 0;
-        var failCount = 0;
+        var values = new List<FieldValue>();
 
-        foreach (var (key, refName, _, _, expectedFormat) in Fields)
+        foreach (var field in Fields)
         {
+            var key = field.Key;
+            var refName = field.RefName;
+
             if (mode == "create" && key == AdoFields.Pbi.Title.Key)
                 continue;
 
@@ -179,43 +201,55 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
             if (EmDashGuard.Contains(raw))
                 return Error($"{file} contains an em dash -- replace it and re-run.");
 
-            var content = FieldContent.ConvertFile(raw, file, expectedFormat);
+            var content = FieldContent.ConvertFile(raw, file, field.ExpectedFormat);
 
             if (string.IsNullOrWhiteSpace(content))
                 return Error($"{file} is empty.");
 
+            if (!AdoFields.TryNormaliseValue(field, content, out content))
+                return Error($"{file} holds '{content}', which {key} does not accept. Valid: {AdoFields.ValueList(field)}");
+
             if (key == AdoFields.Pbi.DevResolution.Key && !content.Contains("labelled as Dev Resolution"))
                 content = DevResolutionPrefix + content;
 
-            var (exitCode, _, stderr) = await RunAz(
-                "boards", "work-item", "update",
-                "--id", id, "--org", Org,
-                "--fields", $"{refName}={content}");
-
-            if (exitCode == 0)
-            {
-                Console.WriteLine($"set   {key} -> {refName}   (from {Path.GetFileName(file)})");
-                setCount++;
-            }
-            else
-            {
-                Console.Error.WriteLine($"FAIL  {key} -> {refName}");
-                Console.Error.WriteLine(stderr);
-                failCount++;
-            }
+            values.Add(new FieldValue(field, content));
+            Console.WriteLine($"send  {key} -> {refName}   (from {Path.GetFileName(file)})");
         }
 
-        if (mode == "update" && setCount + failCount == 0)
-            return Error($"No field files found in {dir} -- nothing set.");
+        if (_unassign)
+        {
+            var assignedTo = AdoFields.Pbi.AssignedTo;
+            values.Add(new FieldValue(assignedTo, string.Empty));
+            Console.WriteLine($"clear {assignedTo.Key} -> {assignedTo.RefName}");
+        }
+
+        if (values.Count == 0)
+            return mode == "update" ? Error($"No field files found in {dir} -- nothing set.") : 0;
+
+        var result = await WorkItemFieldWriter.WriteAsync(Org, Project, WorkItemType, id, values);
+
+        if (!result.Ok)
+            return Error(result.Problem);
+
+        foreach (var filled in result.Defaulted)
+            Console.WriteLine($"fill  {filled}   (required and unset, filled by this tool)");
 
         Console.WriteLine();
-        Console.WriteLine($"Done: AB#{id}, {setCount} field(s) set, {failCount} failed.");
-        return failCount > 0 ? 1 : 0;
+        Console.WriteLine($"Done: AB#{id}, {result.Supplied.Count} field(s) set, {result.Defaulted.Count} filled.");
+        return 0;
     }
 
-    private static async Task<bool> AssignedToIsValid(string dir)
+    private async Task<bool> AssignedToIsValid(string dir)
     {
         var file = FindFieldFile(dir, AdoFields.Pbi.AssignedTo.Key);
+        var change = AssignmentChange.Decide(_unassign, file);
+
+        if (change.Kind == AssignmentChangeKind.Contradictory)
+        {
+            Console.Error.WriteLine(change.Refusal);
+            return false;
+        }
+
         if (file is null)
             return true;
 
@@ -229,7 +263,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         IReadOnlyList<AdoIdentity> identities;
         try
         {
-            identities = await AdoIdentities.ListAsync(Org, RunAz);
+            identities = await AdoIdentities.ListAsync(Org, AzCli.RunAsync);
         }
         catch (Exception ex)
         {
@@ -256,28 +290,6 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         if (File.Exists(txt)) return txt;
 
         return null;
-    }
-
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAz(params string[] azArgs)
-    {
-        var psi = new ProcessStartInfo(@"C:\Program Files\Microsoft SDKs\Azure\CLI2\python.exe")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-IBm");
-        psi.ArgumentList.Add("azure.cli");
-        foreach (var arg in azArgs)
-            psi.ArgumentList.Add(arg);
-        psi.Environment["AZ_INSTALLER"] = "MSI";
-
-        using var proc = Process.Start(psi)!;
-        var stdout = await proc.StandardOutput.ReadToEndAsync();
-        var stderr = await proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        return (proc.ExitCode, stdout, stderr);
     }
 
     private static int Error(string message)

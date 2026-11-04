@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Gavin.Lib;
 using Gavin.Sdk;
 
@@ -9,26 +8,43 @@ public sealed class UpsertBugPlugin : IGavinPlugin
     public string Command => "upsert-bug";
     public string Description => "Create or update a StoreFeeder Classic Azure DevOps Bug";
 
-    public string HelpText => """
+    public string HelpText => $"""
         Usage:
-          gavin upsert-bug update <work-item-id> [content-dir]
-          gavin upsert-bug create <content-dir>
+          gavin upsert-bug update <work-item-id> [content-dir] [--unassign]
+          gavin upsert-bug create <content-dir> [--unassign]
 
         Update: content-dir defaults to C:\tmp\ado-<id>.
-        Create: content-dir must contain title.txt. Optional: parent.txt.
+        Create: content-dir must contain title.txt, description.md and
+        discovery-and-live-status.txt. Optional: parent.txt.
 
         Field files (one per field, .md, .html or .txt):
-          title               -> Title (plain text, use title.txt)
-          assigned-to         -> Assigned To (plain text, use assigned-to.txt)
-          description         -> Description
-          proposed-solution   -> Proposed Solution
+          title -> Title (plain text, use title.txt)
+          assigned-to -> Assigned To (plain text, use assigned-to.txt)
+          description -> Description
+          resolution -> Resolution (ADO ref: Microsoft.VSTS.TCM.SystemInfo)
+          hidden-resolution -> not on the form, checked by the Code Review rule
           acceptance-criteria -> Acceptance Criteria
-          testing-criteria    -> Testing Criteria
+          testing-criteria -> Testing Criteria
+          discovery-and-live-status -> Discovery and Live Status (plain text)
+
+        discovery-and-live-status.txt is required on create, because ADO always
+        requires the field and gives it no default. It is sent in the create call
+        itself, since ADO checks required fields at creation. Casing is normalised
+        to ADO's spelling, and it holds one of:
+          {AdoFields.ValueList(AdoFields.Bug.DiscoveryAndLiveStatus)}
+
+        Choose Test Env - LIVE Check Required when LIVE could not be checked, and
+        update it once it has been.
 
         On update, title.txt retitles the bug. On create it names the new bug.
 
         assigned-to.txt holds one person's email address, and is applied on
         create as well as update.
+
+        --unassign clears Assigned To, which no field file can express: an empty
+        assigned-to.txt is refused, precisely so a truncated write cannot silently
+        drop the assignee. Giving --unassign and assigned-to.txt together is
+        refused, since they ask for opposite things.
 
         .md files are converted to HTML via Markdig before upload.
         .html files are sent as-is, .txt files are sent trimmed and unconverted.
@@ -38,11 +54,17 @@ public sealed class UpsertBugPlugin : IGavinPlugin
 
     private const string Org = "https://dev.azure.com/storefeeder";
     private const string Project = "StoreFeeder Classic";
+    private const string WorkItemType = "Bug";
 
     private static IReadOnlyList<AdoField> Fields => AdoFields.Bug.All;
 
+    private bool _unassign;
+
     public async Task<int> RunAsync(string[] args)
     {
+        _unassign = args.Any(AssignmentChange.IsUnassignFlag);
+        args = [.. args.Where(arg => !AssignmentChange.IsUnassignFlag(arg))];
+
         if (args.Length == 0)
         {
             Console.Error.WriteLine("Usage: gavin upsert-bug update <id> [dir]  |  gavin upsert-bug create <dir>");
@@ -101,25 +123,51 @@ public sealed class UpsertBugPlugin : IGavinPlugin
         if (!await AssignedToIsValid(dir))
             return 1;
 
-        // Repro Steps (Microsoft.VSTS.TCM.ReproSteps) is required by ADO at creation time.
-        // Read description.md now so we can pass it in the create call; SetFields will write it again.
+        // gather every missing or invalid required field before the create call so one run reports them all
+        var problems = new List<string>();
+
         var descFile = FindFieldFile(dir, AdoFields.Bug.Description.Key);
+        var descContent = "";
+
         if (descFile is null)
-            return Error("Create needs description.md -- Repro Steps is required by ADO for Bug work items.");
+            problems.Add("Create needs description.md -- Repro Steps is required by ADO for Bug work items.");
+        else
+        {
+            var descRaw = await File.ReadAllTextAsync(descFile);
 
-        var descRaw = await File.ReadAllTextAsync(descFile);
-        if (EmDashGuard.Contains(descRaw))
-            return Error($"{descFile} contains an em dash -- replace it.");
+            if (EmDashGuard.Contains(descRaw))
+                problems.Add($"{descFile} contains an em dash -- replace it.");
+            else
+            {
+                descContent = Path.GetExtension(descFile).Equals(".md", StringComparison.OrdinalIgnoreCase)
+                    ? MarkdownConverter.ToHtml(descRaw)
+                    : descRaw;
 
-        var descContent = Path.GetExtension(descFile).Equals(".md", StringComparison.OrdinalIgnoreCase)
-            ? MarkdownConverter.ToHtml(descRaw)
-            : descRaw;
+                if (string.IsNullOrWhiteSpace(descContent))
+                    problems.Add($"{descFile} is empty.");
+            }
+        }
 
-        var (exitCode, stdout, stderr) = await RunAz(
+        var discovery = await ReadAllowedValue(dir, AdoFields.Bug.DiscoveryAndLiveStatus);
+        if (!discovery.Ok)
+            problems.Add(discovery.Problem);
+
+        if (problems.Count > 0)
+        {
+            foreach (var problem in problems)
+                Console.Error.WriteLine(problem);
+
+            return 1;
+        }
+
+        // ADO checks required fields at creation, so Discovery and Live Status travels in the create call
+        var (exitCode, stdout, stderr) = await AzCli.RunAsync(
             "boards", "work-item", "create",
             "--org", Org, "--project", Project,
             "--title", title, "--type", "Bug",
-            "--fields", $"{AdoFields.Bug.Description.RefName}={descContent}",
+            "--fields",
+            $"{AdoFields.Bug.Description.RefName}={descContent}",
+            $"{AdoFields.Bug.DiscoveryAndLiveStatus.RefName}={discovery.Value}",
             "--query", "id", "--output", "tsv");
 
         if (exitCode != 0)
@@ -136,7 +184,9 @@ public sealed class UpsertBugPlugin : IGavinPlugin
             return 1;
         }
 
+        var discoveryField = AdoFields.Bug.DiscoveryAndLiveStatus;
         Console.WriteLine($"created AB#{id}  \"{title}\"  (Bug)");
+        Console.WriteLine($"set   {discoveryField.Key} -> {discoveryField.RefName}   (at create, '{discovery.Value}')");
 
         var parentPath = Path.Combine(dir, "parent.txt");
         if (File.Exists(parentPath))
@@ -144,7 +194,7 @@ public sealed class UpsertBugPlugin : IGavinPlugin
             var parent = (await File.ReadAllTextAsync(parentPath)).Trim();
             if (!string.IsNullOrEmpty(parent))
             {
-                var (linkExit, _, linkErr) = await RunAz(
+                var (linkExit, _, linkErr) = await AzCli.RunAsync(
                     "boards", "work-item", "relation", "add",
                     "--id", id, "--org", Org,
                     "--relation-type", "parent", "--target-id", parent);
@@ -164,12 +214,29 @@ public sealed class UpsertBugPlugin : IGavinPlugin
 
     private async Task<int> SetFields(string id, string dir, string mode)
     {
-        var setCount = 0;
-        var failCount = 0;
+        var values = new List<FieldValue>();
 
-        foreach (var (key, refName, _, _, expectedFormat) in Fields)
+        // check every allowed-value file before the first write so a typo cannot half-apply an update
+        foreach (var field in Fields.Where(candidate => candidate.AllowedValues is { Count: > 0 }))
         {
+            if (FindFieldFile(dir, field.Key) is null)
+                continue;
+
+            var check = await ReadAllowedValue(dir, field);
+            if (!check.Ok)
+                return Error(check.Problem);
+        }
+
+        foreach (var field in Fields)
+        {
+            var key = field.Key;
+            var refName = field.RefName;
+            var expectedFormat = field.ExpectedFormat;
+
             if (mode == "create" && key == AdoFields.Bug.Title.Key)
+                continue;
+
+            if (mode == "create" && key == AdoFields.Bug.DiscoveryAndLiveStatus.Key)
                 continue;
 
             var file = FindFieldFile(dir, key);
@@ -189,35 +256,47 @@ public sealed class UpsertBugPlugin : IGavinPlugin
             if (string.IsNullOrWhiteSpace(content))
                 return Error($"{file} is empty.");
 
-            var (exitCode, _, stderr) = await RunAz(
-                "boards", "work-item", "update",
-                "--id", id, "--org", Org,
-                "--fields", $"{refName}={content}");
+            if (!AdoFields.TryNormaliseValue(field, content, out content))
+                return Error($"{file} holds '{content}', which {key} does not accept. One of: {AdoFields.ValueList(field)}");
 
-            if (exitCode == 0)
-            {
-                Console.WriteLine($"set   {key} -> {refName}   (from {Path.GetFileName(file)})");
-                setCount++;
-            }
-            else
-            {
-                Console.Error.WriteLine($"FAIL  {key} -> {refName}");
-                Console.Error.WriteLine(stderr);
-                failCount++;
-            }
+            values.Add(new FieldValue(field, content));
+            Console.WriteLine($"send  {key} -> {refName}   (from {Path.GetFileName(file)})");
         }
 
-        if (mode == "update" && setCount + failCount == 0)
-            return Error($"No field files found in {dir} -- nothing set.");
+        if (_unassign)
+        {
+            var assignedTo = AdoFields.Bug.AssignedTo;
+            values.Add(new FieldValue(assignedTo, string.Empty));
+            Console.WriteLine($"clear {assignedTo.Key} -> {assignedTo.RefName}");
+        }
+
+        if (values.Count == 0)
+            return mode == "update" ? Error($"No field files found in {dir} -- nothing set.") : 0;
+
+        var result = await WorkItemFieldWriter.WriteAsync(Org, Project, WorkItemType, id, values);
+
+        if (!result.Ok)
+            return Error(result.Problem);
+
+        foreach (var filled in result.Defaulted)
+            Console.WriteLine($"fill  {filled}   (required and unset, filled by this tool)");
 
         Console.WriteLine();
-        Console.WriteLine($"Done: AB#{id}, {setCount} field(s) set, {failCount} failed.");
-        return failCount > 0 ? 1 : 0;
+        Console.WriteLine($"Done: AB#{id}, {result.Supplied.Count} field(s) set, {result.Defaulted.Count} filled.");
+        return 0;
     }
 
-    private static async Task<bool> AssignedToIsValid(string dir)
+    private async Task<bool> AssignedToIsValid(string dir)
     {
         var file = FindFieldFile(dir, AdoFields.Bug.AssignedTo.Key);
+        var change = AssignmentChange.Decide(_unassign, file);
+
+        if (change.Kind == AssignmentChangeKind.Contradictory)
+        {
+            Console.Error.WriteLine(change.Refusal);
+            return false;
+        }
+
         if (file is null)
             return true;
 
@@ -231,7 +310,7 @@ public sealed class UpsertBugPlugin : IGavinPlugin
         IReadOnlyList<AdoIdentity> identities;
         try
         {
-            identities = await AdoIdentities.ListAsync(Org, RunAz);
+            identities = await AdoIdentities.ListAsync(Org, AzCli.RunAsync);
         }
         catch (Exception ex)
         {
@@ -246,6 +325,26 @@ public sealed class UpsertBugPlugin : IGavinPlugin
         return false;
     }
 
+    /// Reads an allowed-value field's file and normalises what it holds to ADO's own spelling.
+    private static async Task<(bool Ok, string Value, string Problem)> ReadAllowedValue(string dir, AdoField field)
+    {
+        var values = AdoFields.ValueList(field);
+        var file = FindFieldFile(dir, field.Key);
+
+        if (file is null)
+            return (false, "", $"Create needs {field.Key}.txt ({field.Label}). One of: {values}");
+
+        var raw = (await File.ReadAllTextAsync(file)).Trim();
+
+        if (raw.Length == 0)
+            return (false, "", $"{file} is empty. One of: {values}");
+
+        if (!AdoFields.TryNormaliseValue(field, raw, out var normalised))
+            return (false, "", $"{file} holds '{raw}', which {field.Key} does not accept. One of: {values}");
+
+        return (true, normalised, "");
+    }
+
     private static string? FindFieldFile(string dir, string key)
     {
         var md = Path.Combine(dir, $"{key}.md");
@@ -258,28 +357,6 @@ public sealed class UpsertBugPlugin : IGavinPlugin
         if (File.Exists(txt)) return txt;
 
         return null;
-    }
-
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAz(params string[] azArgs)
-    {
-        var psi = new ProcessStartInfo(@"C:\Program Files\Microsoft SDKs\Azure\CLI2\python.exe")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-IBm");
-        psi.ArgumentList.Add("azure.cli");
-        foreach (var arg in azArgs)
-            psi.ArgumentList.Add(arg);
-        psi.Environment["AZ_INSTALLER"] = "MSI";
-
-        using var proc = Process.Start(psi)!;
-        var stdout = await proc.StandardOutput.ReadToEndAsync();
-        var stderr = await proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        return (proc.ExitCode, stdout, stderr);
     }
 
     private static int Error(string message)
