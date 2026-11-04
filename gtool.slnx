@@ -5,7 +5,8 @@
   <Project Path="attach-file.tests\attach-file.tests.csproj" />
   <Project Path="check-port\check-port.csproj" />
   <Project Path="create-branch\create-branch.csproj" />
-  <Project Path="create-feature\create-feature.csproj" />
+  <Project Path="get-work-items\get-work-items.csproj" />
+  <Project Path="gavin.lib.tests\gavin.lib.tests.csproj" />
   <Project Path="gavin.lib\gavin.lib.csproj" />
   <Project Path="gavin.sdk\gavin.sdk.csproj" />
   <Project Path="gavin.sdk.tests\gavin.sdk.tests.csproj" />
@@ -17,12 +18,15 @@
   <Project Path="locate-prs\locate-prs.csproj" />
   <Project Path="post-pr\post-pr.csproj" />
   <Project Path="run-hurl\run-hurl.csproj" />
-  <Project Path="show-bug\show-bug.csproj" />
-  <Project Path="show-feature\show-feature.csproj" />
-  <Project Path="show-pbi\show-pbi.csproj" />
+  <Project Path="rng\rng.csproj" />
+  <Project Path="rng.tests\rng.tests.csproj" />
+  <Project Path="throttle\throttle.csproj" />
+  <Project Path="throttle.tests\throttle.tests.csproj" />
   <Project Path="upsert-bug\upsert-bug.csproj" />
+  <Project Path="upsert-feature\upsert-feature.csproj" />
   <Project Path="upsert-pbi\upsert-pbi.csproj" />
   <Project Path="upsert-pull-request\upsert-pull-request.csproj" />
+  <Project Path="upsert-pull-request.tests\upsert-pull-request.tests.csproj" />
   <Project Path="search-pull-requests\search-pull-requests.csproj" />
   <Project Path="upsert-pr-comment\upsert-pr-comment.csproj" />
   <Project Path="get-pr-comments\get-pr-comments.csproj" />
@@ -35,4 +39,8 @@
   <Project Path="upsert-pr-comment.tests\upsert-pr-comment.tests.csproj" />
   <Project Path="upsert-work-item-comment\upsert-work-item-comment.csproj" />
   <Project Path="upsert-work-item-comment.tests\upsert-work-item-comment.tests.csproj" />
+  <Project Path="upload-image\upload-image.csproj" />
+  <Project Path="upload-image.tests\upload-image.tests.csproj" />
+  <Project Path="request-review\request-review.csproj" />
+  <Project Path="request-review.tests\request-review.tests.csproj" />
 </Solution>
