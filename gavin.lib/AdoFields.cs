@@ -5,7 +5,13 @@ namespace Gavin.Lib;
 /// <param name="Label">What the field is actually called in the StoreFeeder Classic UI.</param>
 /// <param name="Warning">Set when RefName lies about the field's purpose.</param>
 /// <param name="ExpectedFormat">The format the ADO field itself holds, which decides whether content is converted before upload.</param>
-public sealed record AdoField(string Key, string RefName, string Label, string? Warning = null, ExpectedFormat ExpectedFormat = ExpectedFormat.Html);
+public sealed record AdoField(
+    string Key,
+    string RefName,
+    string Label,
+    string? Warning = null,
+    ExpectedFormat ExpectedFormat = ExpectedFormat.Html,
+    IReadOnlyList<string>? AllowedValues = null);
 
 public enum ExpectedFormat
 {
@@ -68,6 +74,25 @@ public static class AdoFields
             "Reference name says AcceptanceCriteria, but this field is Dev Resolution. "
             + "The real Acceptance Criteria is SFScrum.Testing (key: acceptance-criteria).");
 
+        public static readonly AdoField PiiAffected = new(
+            "pii-affected",
+            "Custom.Personallyidentifiableinformationaffected",
+            "Personally identifiable information affected",
+            ExpectedFormat: ExpectedFormat.PlainText,
+            AllowedValues: ["no", "yes"]);
+
+        public static readonly AdoField DpiaRequired = new(
+            "dpia-required",
+            "Custom.DpiaRequired",
+            "Dpia Required",
+            ExpectedFormat: ExpectedFormat.PlainText,
+            AllowedValues: ["no", "yes"]);
+
+        public static readonly AdoField DpiaDecisionSummary = new(
+            "dpia-decision-summary",
+            "Custom.Dpiadecisionsummary",
+            "Dpia decision summary");
+
         public static readonly IReadOnlyList<AdoField> All =
         [
             Title,
@@ -77,6 +102,9 @@ public static class AdoFields
             AcceptanceCriteria,
             TestingCriteria,
             DevResolution,
+            PiiAffected,
+            DpiaRequired,
+            DpiaDecisionSummary,
         ];
     }
 
@@ -105,11 +133,18 @@ public static class AdoFields
             "Description",
             "On Bug work items, reference name says ReproSteps, but this field is Description.");
 
-        public static readonly AdoField ProposedSolution = new(
-            "proposed-solution",
+        public static readonly AdoField Resolution = new(
+            "resolution",
+            "Microsoft.VSTS.TCM.SystemInfo",
+            "Resolution",
+            "On Bug work items, reference name says SystemInfo, but this field is Resolution.");
+
+        /// The Resolution field the Code Review transition rule checks, which the Bug form does not show.
+        public static readonly AdoField HiddenResolution = new(
+            "hidden-resolution",
             "Microsoft.VSTS.Common.Resolution",
-            "Proposed Solution",
-            "Reference name says Resolution, but this field is Proposed Solution.");
+            "Hidden Resolution",
+            "Not on the Bug form; set only to satisfy the Code Review rule.");
 
         public static readonly AdoField AcceptanceCriteria = new(
             "acceptance-criteria",
@@ -121,14 +156,30 @@ public static class AdoFields
             "Custom.TestingCriteria",
             "Testing Criteria");
 
+        /// ADO always requires this on a Bug and gives it no default, so a create that omits it is rejected.
+        public static readonly AdoField DiscoveryAndLiveStatus = new(
+            "discovery-and-live-status",
+            "Custom.DiscoveryandLiveStatus",
+            "Discovery and Live Status",
+            ExpectedFormat: ExpectedFormat.PlainText,
+            AllowedValues:
+            [
+                "LIVE",
+                "Test Env - Also on LIVE",
+                "Test Env - LIVE Check Required",
+                "Test Env - Not on LIVE",
+            ]);
+
         public static readonly IReadOnlyList<AdoField> All =
         [
             Title,
             AssignedTo,
             Description,
-            ProposedSolution,
+            Resolution,
+            HiddenResolution,
             AcceptanceCriteria,
             TestingCriteria,
+            DiscoveryAndLiveStatus,
         ];
     }
 
@@ -181,4 +232,39 @@ public static class AdoFields
 
     public static string KeyList(IReadOnlyList<AdoField> fields) =>
         string.Join(", ", fields.Select(field => field.Key));
+
+    public static IReadOnlyList<AdoField> ForWorkItemType(string workItemType) =>
+        workItemType.Trim() switch
+        {
+            var type when type.Equals("Product Backlog Item", StringComparison.OrdinalIgnoreCase) => Pbi.All,
+            var type when type.Equals("Bug", StringComparison.OrdinalIgnoreCase) => Bug.All,
+            var type when type.Equals("Feature", StringComparison.OrdinalIgnoreCase) => Feature.All,
+            _ => [],
+        };
+
+    public static string ValueList(AdoField field) =>
+        string.Join(", ", field.AllowedValues ?? []);
+
+    public static bool TryNormaliseValue(AdoField field, string raw, out string normalised)
+    {
+        var trimmed = raw.Trim();
+
+        if (field.AllowedValues is null || field.AllowedValues.Count == 0)
+        {
+            normalised = trimmed;
+            return true;
+        }
+
+        foreach (var allowed in field.AllowedValues)
+        {
+            if (allowed.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                normalised = allowed;
+                return true;
+            }
+        }
+
+        normalised = trimmed;
+        return false;
+    }
 }
