@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\gavin.sdk\gavin.sdk.csproj" />
+    <ProjectReference Include="..\gavin.lib\gavin.lib.csproj" />
   </ItemGroup>
 
   <ItemGroup>

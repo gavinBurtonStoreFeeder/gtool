@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Gavin.Lib;
 using Gavin.Sdk;
 
 namespace Gavin.Plugins.GetToken;
@@ -59,26 +60,11 @@ public sealed class GetTokenPlugin : IGavinPlugin
         if (scope is not null && scope.Length == 0)
             return Error("scope= was given with no value. Omit it to use the configured default.");
 
-        UserOptions? user = null;
+        var lookup = PersonaDirectory.Find(options.Users, userName, email, "gavin get-sfclassic-service-token list");
+        if (lookup is not PersonaLookup.Found found)
+            return Error(((PersonaLookup.NotFound)lookup).Reason);
 
-        if (userName is not null)
-        {
-            if (!options.Users.TryGetValue(userName, out user))
-                return Error($"No user '{userName}'. Run 'gavin get-sfclassic-service-token list' to see available users.");
-        }
-        else if (email is not null)
-        {
-            user = options.Users.Values.FirstOrDefault(u =>
-                string.Equals(u.Email, email, StringComparison.OrdinalIgnoreCase));
-            if (user is null)
-                return Error($"No user with email '{email}'. Run 'gavin get-sfclassic-service-token list' to see available users.");
-        }
-        else
-        {
-            return Error("Pass user=<name> or email=<email>. Run 'gavin get-sfclassic-service-token list' to see available users.");
-        }
-
-        return await AcquireToken(options, user, outFile, scope);
+        return await AcquireToken(options, found.Persona, outFile, scope);
     }
 
     private static int ListUsers(SfClassicServiceAdapterOptions options)
@@ -97,7 +83,7 @@ public sealed class GetTokenPlugin : IGavinPlugin
         return 0;
     }
 
-    private async Task<int> AcquireToken(SfClassicServiceAdapterOptions options, UserOptions user, string? outFile, string? scope)
+    private async Task<int> AcquireToken(SfClassicServiceAdapterOptions options, Persona user, string? outFile, string? scope)
     {
         if (string.IsNullOrEmpty(user.Email))
             return Error($"No Email configured for this user.");
