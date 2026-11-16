@@ -16,17 +16,18 @@ public sealed class LocatePrsPlugin : IGavinPlugin
     public string HelpText => """
         Usage:
           gavin locate-prs locate [reviewer]    Search GitHub for open PRs awaiting review
-          gavin locate-prs plan ["Board Name"]  Dedupe located PRs against the kanban board
+          gavin locate-prs plan [board id|name]  Dedupe located PRs against the kanban board
           gavin locate-prs create               Create cards for untracked PRs (from plan)
 
         Default reviewer: gavinBurtonStoreFeeder
-        Default board: Code Reviews
+        Default board: the id in DefaultBoardId. A board id or a board name is accepted.
 
         Intermediate data is written to C:\tmp (located_prs.json, create_plan.json).
         Run the three subcommands in order. The model confirms between plan and create.
         """;
 
     private const string DefaultReviewer = "gavinBurtonStoreFeeder";
+    private const string DefaultBoardId = "73c1a3f8-1806-4538-8505-38c90259d98d";
     private const string GhOrg = "StoreFeeder";
     private const string SfKanApi = "http://localhost:5250";
     private static readonly string TmpDir = Environment.GetEnvironmentVariable("TEMP") ?? @"C:\tmp";
@@ -42,7 +43,7 @@ public sealed class LocatePrsPlugin : IGavinPlugin
         return args[0].ToLowerInvariant() switch
         {
             "locate" => await Locate(args.Skip(1).FirstOrDefault() ?? DefaultReviewer),
-            "plan" => await Plan(args.Skip(1).FirstOrDefault() ?? "Code Reviews"),
+            "plan" => await Plan(args.Skip(1).FirstOrDefault() ?? DefaultBoardId),
             "create" => await Create(),
             _ => Error($"Unknown subcommand '{args[0]}'. Use: locate, plan, create"),
         };
@@ -123,7 +124,8 @@ public sealed class LocatePrsPlugin : IGavinPlugin
             return Error($"Failed to reach SfKan at {SfKanApi}: {ex.Message}");
         }
 
-        var board = boards.FirstOrDefault(b => string.Equals(b.Name, boardName, StringComparison.OrdinalIgnoreCase));
+        var board = boards.FirstOrDefault(b => string.Equals(b.BoardId.ToString(), boardName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(b.Name, boardName, StringComparison.OrdinalIgnoreCase));
         if (board is null)
             return Error($"Board \"{boardName}\" not found.");
 
