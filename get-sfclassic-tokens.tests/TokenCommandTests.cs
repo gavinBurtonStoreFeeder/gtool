@@ -131,7 +131,7 @@ public sealed class ServiceTokenCommandTests
     }
 
     [Fact]
-    public async Task UnknownUserFailsNamingUsersAndOpensNothing()
+    public async Task UnknownUserOpensTheUsersWindowWithAToastAndFailsWhenNotSent()
     {
         using var rig = new Rig();
 
@@ -139,9 +139,62 @@ public sealed class ServiceTokenCommandTests
 
         exit.Should().Be(1);
         rig.Error.ToString().Should().Contain("get-sfclassic-service-token users");
-        rig.Dialogs.WindowsOpened.Should().Be(0);
+        rig.Dialogs.UsersRequests.Should().ContainSingle().Which.UserName.Should().Be("nobody");
+        rig.Dialogs.Toasts.Should().ContainSingle().Which.Should().Be("test.exe requested a user nobody who does not exist. please add one");
+        rig.Dialogs.ConsentWindows.Should().Be(0);
         rig.Dialogs.IdentityPrompts.Should().Be(0);
         rig.AssertNothingHappened();
+    }
+
+    [Fact]
+    public async Task UnknownUserWithNoDesktopOpensNothingAndFails()
+    {
+        using var rig = new Rig();
+        rig.Dialogs.CanShowWindows = false;
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=nobody"]);
+
+        exit.Should().Be(1);
+        rig.Dialogs.WindowsOpened.Should().Be(0);
+        rig.Dialogs.Toasts.Should().BeEmpty();
+        rig.AssertNothingHappened();
+    }
+
+    [Fact]
+    public async Task SaveAndSendContinuesThroughTheApprovalWindow()
+    {
+        using var rig = new Rig();
+        rig.Dialogs.UsersResult = UsersOutcome.SavedAndSend;
+        rig.Dialogs.OnSendUsers = store => store.ReplaceUsers(
+        [
+            .. store.AllUsers().Select(user => new UserEdit(user.Service, user.Name, user.Email, user.AccountGuid, user.InternalUserAccountGuid, new PasswordChange.Keep(user.Name))),
+            new UserEdit(CredentialService.Service, "nobody", "nobody@example.com", null, null, new PasswordChange.Set("new-pw")),
+        ]);
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=nobody"]);
+
+        exit.Should().Be(0);
+        rig.Dialogs.ConsentWindows.Should().Be(1);
+        rig.Handler.Requests.Should().ContainSingle().Which.Form["password"].Should().Be("new-pw");
+    }
+
+    [Fact]
+    public async Task SaveAndSendRefusedApprovalStillMakesNoHttpCall()
+    {
+        using var rig = new Rig();
+        rig.Dialogs.UsersResult = UsersOutcome.SavedAndSend;
+        rig.Dialogs.ApproveConsent = false;
+        rig.Dialogs.OnSendUsers = store => store.ReplaceUsers(
+        [
+            .. store.AllUsers().Select(user => new UserEdit(user.Service, user.Name, user.Email, user.AccountGuid, user.InternalUserAccountGuid, new PasswordChange.Keep(user.Name))),
+            new UserEdit(CredentialService.Service, "nobody", "nobody@example.com", null, null, new PasswordChange.Set("new-pw")),
+        ]);
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=nobody"]);
+
+        exit.Should().Be(1);
+        rig.Handler.Requests.Should().BeEmpty();
+        rig.Protector.UnprotectCalls.Should().Be(0);
     }
 
     [Fact]
@@ -372,7 +425,7 @@ public sealed class RestTokenCommandTests
     }
 
     [Fact]
-    public async Task UnknownUserFailsNamingUsersAndOpensNothing()
+    public async Task UnknownUserOpensTheUsersWindowForTheRestServiceAndFailsWhenNotSent()
     {
         using var rig = new Rig();
 
@@ -380,7 +433,8 @@ public sealed class RestTokenCommandTests
 
         exit.Should().Be(1);
         rig.Error.ToString().Should().Contain("get-sfclassic-rest-token users");
-        rig.Dialogs.WindowsOpened.Should().Be(0);
+        rig.Dialogs.UsersRequests.Should().ContainSingle().Which.Service.Should().Be(CredentialService.Rest);
+        rig.Dialogs.ConsentWindows.Should().Be(0);
         rig.AssertNothingHappened();
     }
 

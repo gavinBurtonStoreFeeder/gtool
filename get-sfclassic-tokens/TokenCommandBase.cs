@@ -35,8 +35,24 @@ public abstract class TokenCommandBase(
         if (!await Dialogs.ConfirmIdentityAsync("Open the gavin token users window"))
             return Fail("Opening the users window was not confirmed.");
 
-        Output.WriteLine(Dialogs.EditUsers(Store) ? "Users saved." : "Nothing saved.");
+        Output.WriteLine(Dialogs.EditUsers(Store, null) == UsersOutcome.Closed ? "Nothing saved." : "Users saved.");
         return 0;
+    }
+
+    protected UserLookup FindOrAddUser(SigninGate gate, TokenConsent consent, string? userName, string? email)
+    {
+        var lookup = gate.Find(userName, email);
+
+        if (lookup is not UserLookup.Missing missing || userName is null || !Dialogs.CanShowWindows)
+            return lookup;
+
+        var request = new UsersRequest(Service, userName, consent.CurrentRequester().ProcessName);
+        Dialogs.Toast("gavin token request", request.ToastMessage);
+
+        if (Dialogs.EditUsers(Store, request) != UsersOutcome.SavedAndSend)
+            return new UserLookup.Missing($"No user '{userName}' was added, so nothing was requested. {missing.Message}");
+
+        return gate.Find(userName, email);
     }
 
     protected async Task<int> DeliverAsync(string token, string? outFile)

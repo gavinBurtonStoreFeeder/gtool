@@ -40,8 +40,10 @@ public sealed class GetRestTokenPlugin : IGavinPlugin
         user and service it was issued for. The window closes itself after 5 minutes.
 
         With no interactive desktop, or with CI or TF_BUILD set, a request without a live grant
-        fails with instructions instead of waiting. An unknown user fails naming 'users' and
-        opens nothing.
+        fails with instructions instead of waiting. An unknown user=<name> raises a toast and opens
+        the users window with that name filled in; Save and send saves it and continues the request
+        through the normal approval window and Windows Hello, while closing the window fails the request.
+        With no desktop it fails naming 'users'.
 
         Passwords live encrypted with Windows DPAPI for the current Windows user in
         %APPDATA%\StoreFeeder\gavin\credentials.db, shared with get-sfclassic-service-token. No

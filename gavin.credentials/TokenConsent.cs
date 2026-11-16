@@ -2,6 +2,18 @@ namespace Gavin.Credentials;
 
 public sealed record ConsentRequest(CredentialService Service, string UserName, string KeyHash, Requester Requester);
 
+public sealed record UsersRequest(CredentialService Service, string UserName, string RequesterName)
+{
+    public string ToastMessage => $"{RequesterName} requested a user {UserName} who does not exist. please add one";
+}
+
+public enum UsersOutcome
+{
+    Closed,
+    Saved,
+    SavedAndSend,
+}
+
 public interface ICredentialDialogs
 {
     bool CanShowWindows { get; }
@@ -10,7 +22,9 @@ public interface ICredentialDialogs
 
     Task<bool> ConfirmIdentityAsync(string message);
 
-    bool EditUsers(CredentialStore store);
+    UsersOutcome EditUsers(CredentialStore store, UsersRequest? request);
+
+    void Toast(string title, string message);
 }
 
 public enum ConsentOutcome
@@ -33,6 +47,8 @@ public sealed class TokenConsent(CredentialStore store, ICredentialDialogs dialo
     public static readonly TimeSpan DecisionTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan ShortGrant = TimeSpan.FromHours(1);
     public static readonly TimeSpan LongGrant = TimeSpan.FromHours(24);
+
+    public Requester CurrentRequester() => detectRequester();
 
     public ConsentResult Ensure(CredentialService service, string userName, string presentedGrantKey)
     {

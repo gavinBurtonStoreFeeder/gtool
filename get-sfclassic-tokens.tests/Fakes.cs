@@ -63,11 +63,30 @@ public sealed class FakeDialogs : ICredentialDialogs
         return Task.FromResult(ConfirmIdentity);
     }
 
-    public bool EditUsers(CredentialStore store)
+    public UsersOutcome UsersResult { get; set; } = UsersOutcome.Saved;
+
+    public Action<CredentialStore>? OnSendUsers { get; set; }
+
+    public List<UsersRequest> UsersRequests { get; } = [];
+
+    public List<string> Toasts { get; } = [];
+
+    public UsersOutcome EditUsers(CredentialStore store, UsersRequest? request)
     {
         UsersWindows++;
-        return UsersSaved;
+
+        if (request is null)
+            return UsersSaved ? UsersOutcome.Saved : UsersOutcome.Closed;
+
+        UsersRequests.Add(request);
+
+        if (UsersResult == UsersOutcome.SavedAndSend)
+            OnSendUsers?.Invoke(store);
+
+        return UsersResult;
     }
+
+    public void Toast(string title, string message) => Toasts.Add(message);
 }
 
 public sealed class RecordingHandler(HttpStatusCode status = HttpStatusCode.OK, string body = """{"access_token":"tok-123"}""") : HttpMessageHandler

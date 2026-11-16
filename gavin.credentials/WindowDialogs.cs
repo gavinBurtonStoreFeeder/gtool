@@ -15,5 +15,7 @@ public sealed class WindowDialogs : ICredentialDialogs
 
     public Task<bool> ConfirmIdentityAsync(string message) => WindowsVerification.ConfirmAsync(IntPtr.Zero, message);
 
-    public bool EditUsers(CredentialStore store) => DialogThread.Run(() => UsersWindow.Show(store));
+    public UsersOutcome EditUsers(CredentialStore store, UsersRequest? request) => DialogThread.Run(() => UsersWindow.Show(store, request));
+
+    public void Toast(string title, string message) => ToastNotice.Show(title, message);
 }

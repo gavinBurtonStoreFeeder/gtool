@@ -72,7 +72,7 @@ public sealed class RestTokenCommand(
         if (endpoint is not EndpointChoice.Chosen chosen)
             return Fail(((EndpointChoice.Unknown)endpoint).Message);
 
-        var lookup = _gate.Find(request.User, request.Email);
+        var lookup = FindOrAddUser(_gate, consent, request.User, request.Email);
 
         if (lookup is not UserLookup.Found found)
             return Fail(((UserLookup.Missing)lookup).Message);

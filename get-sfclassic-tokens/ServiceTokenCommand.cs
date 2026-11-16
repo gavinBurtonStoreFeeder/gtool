@@ -41,7 +41,7 @@ public sealed class ServiceTokenCommand(
         if (settings is not SettingsLoad<SfClassicServiceAdapterOptions>.Loaded loaded)
             return Fail(((SettingsLoad<SfClassicServiceAdapterOptions>.Unusable)settings).Message);
 
-        var lookup = _gate.Find(request.User, request.Email);
+        var lookup = FindOrAddUser(_gate, consent, request.User, request.Email);
 
         if (lookup is not UserLookup.Found found)
             return Fail(((UserLookup.Missing)lookup).Message);

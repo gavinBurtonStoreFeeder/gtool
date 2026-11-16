@@ -95,8 +95,9 @@ public sealed partial class UsersWindow
     private readonly Window _window;
     private bool _loadingForm;
     private bool _saved;
+    private bool _sendRequested;
 
-    private UsersWindow(CredentialStore store)
+    private UsersWindow(CredentialStore store, UsersRequest? request = null)
     {
         _store = store;
 
@@ -162,6 +163,16 @@ public sealed partial class UsersWindow
             $"Passwords are encrypted for your Windows account and stored in {store.DisplayPath}, which is created when you first save. "
             + "A saved password is never shown again; type a new one to replace it, or leave the box empty to keep it. "
             + "Requesting a token asks you to approve it, and confirm with Windows Hello or your Windows password."));
+        if (request is not null)
+        {
+            page.Children.Add(new TextBlock
+            {
+                Text = request.ToastMessage + $" (service: {request.Service.Key()}). Save and send saves it, then carries on with the request, which still needs your approval.",
+                Foreground = Brushes.DarkOrange,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+
         page.Children.Add(_problems);
         page.Children.Add(_status);
         page.Children.Add(editor);
@@ -199,6 +210,27 @@ public sealed partial class UsersWindow
             Children = { cancelButton, saveButton },
         };
 
+        if (request is not null)
+        {
+            var sendButton = new Button { Content = "Save and send", Padding = new Thickness(24, 6) };
+
+            sendButton.Click += (_, _) =>
+            {
+                if (!Validate())
+                    return;
+
+                Save();
+                _sendRequested = true;
+                _window.Close();
+            };
+
+            buttonRow.Children.Add(sendButton);
+
+            var row = new UserRow { Service = request.Service, Name = request.UserName };
+            _rows.Add(row);
+            _list.SelectedItem = row;
+        }
+
         var root = new DockPanel { Margin = new Thickness(14) };
         DockPanel.SetDock(buttonRow, Dock.Bottom);
         root.Children.Add(buttonRow);
@@ -206,11 +238,15 @@ public sealed partial class UsersWindow
         _window.Content = root;
     }
 
-    public static bool Show(CredentialStore store)
+    public static UsersOutcome Show(CredentialStore store, UsersRequest? request = null)
     {
-        var users = new UsersWindow(store);
+        var users = new UsersWindow(store, request);
         DialogThread.RunUntilClosed(users._window);
-        return users._saved;
+
+        if (users._sendRequested)
+            return UsersOutcome.SavedAndSend;
+
+        return users._saved ? UsersOutcome.Saved : UsersOutcome.Closed;
     }
 
     public static Window Create(CredentialStore store) => new UsersWindow(store)._window;
