@@ -11,8 +11,9 @@
   <Project Path="gavin.sdk\gavin.sdk.csproj" />
   <Project Path="gavin.sdk.tests\gavin.sdk.tests.csproj" />
   <Project Path="gavin\gavin.csproj" />
-  <Project Path="get-sfclassic-rest-token/get-sfclassic-rest-token.csproj" />
-  <Project Path="get-sfclassic-service-token\get-sfclassic-service-token.csproj" />
+  <Project Path="gavin.credentials\gavin.credentials.csproj" />
+  <Project Path="get-sfclassic-tokens\get-sfclassic-tokens.csproj" />
+  <Project Path="get-sfclassic-tokens.tests\get-sfclassic-tokens.tests.csproj" />
   <Project Path="list-prs\list-prs.csproj" />
   <Project Path="list-prs.tests\list-prs.tests.csproj" />
   <Project Path="locate-prs\locate-prs.csproj" />
