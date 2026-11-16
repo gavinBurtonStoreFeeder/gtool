@@ -11,9 +11,16 @@ public sealed record WorkItemWriteResult(
     bool Ok,
     string Problem,
     IReadOnlyList<string> Supplied,
-    IReadOnlyList<string> Defaulted)
+    IReadOnlyList<string> Defaulted,
+    TagMerge Tags)
 {
-    public static WorkItemWriteResult Refused(string problem) => new(false, problem, [], []);
+    public static WorkItemWriteResult Refused(string problem) => new(false, problem, [], [], TagMerge.Unchanged);
+
+    public static readonly WorkItemWriteResult NothingToChange = new(true, string.Empty, [], [], TagMerge.Unchanged);
+
+    public IReadOnlyList<string> Unchanged { get; init; } = [];
+
+    public bool WroteNothing => Ok && Supplied.Count == 0 && Defaulted.Count == 0 && !Tags.Changed;
 }
 
 public static class WorkItemFieldDefaults
@@ -113,27 +120,75 @@ public static class WorkItemFieldWriter
         return defaults;
     }
 
-    public static JsonArray BuildPatch(IReadOnlyList<FieldValue> supplied, IReadOnlyDictionary<string, string> defaults)
+    public static JsonArray BuildPatch(IReadOnlyList<FieldValue> supplied, IReadOnlyDictionary<string, string> defaults) =>
+        BuildPatch(supplied, defaults, TagMerge.Unchanged);
+
+    public static JsonArray BuildPatch(
+        IReadOnlyList<FieldValue> supplied, IReadOnlyDictionary<string, string> defaults, TagMerge tags)
     {
         var patch = new JsonArray();
         foreach (var (field, value) in supplied)
             patch.Add(Operation(field.RefName, value));
         foreach (var (refName, value) in defaults)
             patch.Add(Operation(refName, value));
+        if (tags.Changed)
+            patch.Add(TagOperation(tags));
         return patch;
     }
 
-    public static async Task<WorkItemWriteResult> WriteAsync(
-        string org, string project, string workItemType, string id, IReadOnlyList<FieldValue> supplied)
+    public static JsonObject TagOperation(TagMerge tags)
     {
-        if (supplied.Count == 0) return WorkItemWriteResult.Refused("No fields to write.");
+        var path = $"/fields/{WorkItemTags.RefName}";
+        if (tags.Removed.Count == 0) return Operation(WorkItemTags.RefName, tags.StoredValue);
+        if (tags.Tags.Count == 0) return new JsonObject { ["op"] = "remove", ["path"] = path };
+        return new JsonObject { ["op"] = "replace", ["path"] = path, ["value"] = tags.StoredValue };
+    }
 
-        var item = await ReadJsonAsync($"{org}/_apis/wit/workitems/{id}?{ApiVersion}");
+    public static bool AlreadyHolds(JsonObject fields, FieldValue item) =>
+        fields.TryGetPropertyValue(StoredAs(item.Field.RefName), out var value)
+        && value?.GetValueKind() == JsonValueKind.String
+        && value.GetValue<string>() == item.Value;
+
+    public static string CurrentTags(JsonObject fields) =>
+        fields.TryGetPropertyValue(WorkItemTags.RefName, out var value) && value?.GetValueKind() == JsonValueKind.String
+            ? value.GetValue<string>()
+            : string.Empty;
+
+    public static string ExplainRefusal(string stderr)
+    {
+        var problem = stderr.Trim();
+        var discovery = AdoFields.Bug.DiscoveryAndLiveStatus;
+        var namesDiscovery = problem.Contains(discovery.Label, StringComparison.OrdinalIgnoreCase)
+            || problem.Contains(discovery.RefName, StringComparison.OrdinalIgnoreCase);
+
+        if (!problem.Contains("TF401320", StringComparison.Ordinal) || !namesDiscovery)
+            return problem;
+
+        return problem + Environment.NewLine
+            + $"Hint: ADO refuses every save, area path and tags included, while {discovery.Label} is empty. "
+            + $"Add {discovery.Key}.txt holding one of: {AdoFields.ValueList(discovery)}";
+    }
+
+    public static async Task<WorkItemWriteResult> WriteAsync(
+        AzRunner runAz, string org, string project, string workItemType, string id,
+        IReadOnlyList<FieldValue> supplied, TagChange tagChange)
+    {
+        if (supplied.Count == 0 && tagChange.IsEmpty) return WorkItemWriteResult.Refused("No fields to write.");
+
+        var item = await ReadJsonAsync(runAz, $"{org}/_apis/wit/workitems/{id}?{ApiVersion}");
         if (!item.Ok) return WorkItemWriteResult.Refused(item.Problem);
         if (item.Value?["fields"] is not JsonObject fields)
             return WorkItemWriteResult.Refused($"AB#{id} returned no fields.");
 
+        var unchanged = supplied.Where(value => AlreadyHolds(fields, value)).ToList();
+        supplied = supplied.Except(unchanged).ToList();
+
+        var tags = WorkItemTags.Merge(CurrentTags(fields), tagChange);
+        if (supplied.Count == 0 && !tags.Changed)
+            return WorkItemWriteResult.NothingToChange with { Unchanged = Keys(unchanged) };
+
         var type = await ReadJsonAsync(
+            runAz,
             $"{org}/{Uri.EscapeDataString(project)}/_apis/wit/workitemtypes/{Uri.EscapeDataString(workItemType)}?{ApiVersion}");
         if (!type.Ok) return WorkItemWriteResult.Refused(type.Problem);
 
@@ -147,21 +202,21 @@ public static class WorkItemFieldWriter
         }
 
         var defaults = DefaultsFor(toFill);
-        var patch = BuildPatch(supplied, defaults);
+        var patch = BuildPatch(supplied, defaults, tags);
 
         var bodyPath = Path.Combine(Path.GetTempPath(), $"gavin-patch-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(bodyPath, patch.ToJsonString());
 
         try
         {
-            var (exitCode, _, stderr) = await AzCli.RunAsync(
+            var (exitCode, _, stderr) = await runAz(
                 "rest", "--method", "PATCH",
                 "--uri", $"{org}/_apis/wit/workitems/{id}?{ApiVersion}",
                 "--resource", AdoResource,
                 "--headers", PatchContentType,
                 "--body", $"@{bodyPath}");
 
-            if (exitCode != 0) return WorkItemWriteResult.Refused(stderr.Trim());
+            if (exitCode != 0) return WorkItemWriteResult.Refused(ExplainRefusal(stderr));
         }
         finally
         {
@@ -171,9 +226,15 @@ public static class WorkItemFieldWriter
         return new WorkItemWriteResult(
             true,
             string.Empty,
-            supplied.Select(item => item.Field.Key).ToList(),
-            defaults.Keys.ToList());
+            Keys(supplied),
+            defaults.Keys.ToList(),
+            tags)
+        {
+            Unchanged = Keys(unchanged),
+        };
     }
+
+    private static List<string> Keys(IEnumerable<FieldValue> values) => values.Select(item => item.Field.Key).ToList();
 
     private static JsonObject Operation(string refName, string value) => new()
     {
@@ -182,9 +243,9 @@ public static class WorkItemFieldWriter
         ["value"] = value,
     };
 
-    private static async Task<(bool Ok, string Problem, JsonNode? Value)> ReadJsonAsync(string uri)
+    private static async Task<(bool Ok, string Problem, JsonNode? Value)> ReadJsonAsync(AzRunner runAz, string uri)
     {
-        var (exitCode, stdout, stderr) = await AzCli.RunAsync(
+        var (exitCode, stdout, stderr) = await runAz(
             "rest", "--method", "GET", "--uri", uri, "--resource", AdoResource);
 
         if (exitCode != 0) return (false, stderr.Trim(), null);

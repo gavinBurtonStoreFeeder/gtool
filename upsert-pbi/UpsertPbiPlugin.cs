@@ -19,6 +19,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         Field files (one per field, .md, .html or .txt):
           title -> Title (plain text, use title.txt)
           assigned-to -> Assigned To (plain text, use assigned-to.txt)
+          area-path -> Area Path (plain text, use area-path.txt)
           description -> Description
           proposed-solution -> Proposed Solution
           acceptance-criteria -> Acceptance Criteria
@@ -44,6 +45,19 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
         az. The process makes pii-affected required to enter Code Review and several
         other states, and dpia-required required on top of that once it is yes, so
         `gavin set-state` can set all three in the same patch as the transition.
+
+        area-path.txt holds the full path, backslashes and all, for example
+        StoreFeeder Classic\Psykers. ADO refuses a path that does not exist.
+
+        tags-add.txt adds tags and tags-remove.txt removes them, one tag per line
+        or separated by ;. Every other tag on the work item is kept: the current
+        tags are read, merged case-insensitively (an existing tag keeps its own
+        casing) and written back in the same patch as the fields, only if they
+        changed. A field that already holds the value in its file is not sent
+        (reported as "same"), and a run that changes nothing writes nothing.
+        Refused: a file naming no tags, a tag named in both files, and any of
+        tags.txt, tags.md, tags.html, tags-add.md, tags-add.html, tags-remove.md
+        or tags-remove.html.
 
         .md files are converted to HTML via Markdig before upload.
         .html files are sent as-is, .txt files are sent trimmed and unconverted.
@@ -180,11 +194,19 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
     private async Task<int> SetFields(string id, string dir, string mode)
     {
         var values = new List<FieldValue>();
+        var sourceFileByKey = new Dictionary<string, string>();
+
+        var tags = await WorkItemTags.ReadChangeAsync(dir);
+        if (!tags.Ok)
+            return Error(tags.Problem);
+
+        var dashed = WorkItemTags.FilesHolding(tags.Change, EmDashGuard.Contains);
+        if (dashed.Count > 0)
+            return Error(string.Join(Environment.NewLine, dashed.Select(name => $"{name} contains an em dash -- replace it and re-run.")));
 
         foreach (var field in Fields)
         {
             var key = field.Key;
-            var refName = field.RefName;
 
             if (mode == "create" && key == AdoFields.Pbi.Title.Key)
                 continue;
@@ -213,7 +235,7 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
                 content = DevResolutionPrefix + content;
 
             values.Add(new FieldValue(field, content));
-            Console.WriteLine($"send  {key} -> {refName}   (from {Path.GetFileName(file)})");
+            sourceFileByKey[key] = Path.GetFileName(file);
         }
 
         if (_unassign)
@@ -223,19 +245,34 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
             Console.WriteLine($"clear {assignedTo.Key} -> {assignedTo.RefName}");
         }
 
-        if (values.Count == 0)
+        if (values.Count == 0 && tags.Change.IsEmpty)
             return mode == "update" ? Error($"No field files found in {dir} -- nothing set.") : 0;
 
-        var result = await WorkItemFieldWriter.WriteAsync(Org, Project, WorkItemType, id, values);
+        var result = await WorkItemFieldWriter.WriteAsync(
+            AzCli.RunAsync, Org, Project, WorkItemType, id, values, tags.Change);
 
         if (!result.Ok)
             return Error(result.Problem);
+
+        foreach (var line in WorkItemFieldReport.Lines(values, sourceFileByKey, result))
+            Console.WriteLine(line);
+        foreach (var line in WorkItemTags.Report(tags.Change, result.Tags))
+            Console.WriteLine(line);
+
+        if (result.WroteNothing)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"Done: AB#{id} already matches, nothing written.");
+            return 0;
+        }
 
         foreach (var filled in result.Defaulted)
             Console.WriteLine($"fill  {filled}   (required and unset, filled by this tool)");
 
         Console.WriteLine();
-        Console.WriteLine($"Done: AB#{id}, {result.Supplied.Count} field(s) set, {result.Defaulted.Count} filled.");
+        Console.WriteLine(
+            $"Done: AB#{id}, {result.Supplied.Count} field(s) set, {result.Defaulted.Count} filled, "
+            + $"{result.Tags.Added.Count} tag(s) added, {result.Tags.Removed.Count} removed.");
         return 0;
     }
 

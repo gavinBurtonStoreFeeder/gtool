@@ -43,6 +43,12 @@ public static class AdoFields
             "Assigned To",
             ExpectedFormat: ExpectedFormat.PlainText);
 
+        public static readonly AdoField AreaPath = new(
+            "area-path",
+            "System.AreaPath",
+            "Area Path",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly AdoField Description = new(
             "description",
             "System.Description",
@@ -97,6 +103,7 @@ public static class AdoFields
         [
             Title,
             AssignedTo,
+            AreaPath,
             Description,
             ProposedSolution,
             AcceptanceCriteria,
@@ -125,6 +132,12 @@ public static class AdoFields
             "assigned-to",
             "System.AssignedTo",
             "Assigned To",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
+        public static readonly AdoField AreaPath = new(
+            "area-path",
+            "System.AreaPath",
+            "Area Path",
             ExpectedFormat: ExpectedFormat.PlainText);
 
         public static readonly AdoField Description = new(
@@ -174,6 +187,7 @@ public static class AdoFields
         [
             Title,
             AssignedTo,
+            AreaPath,
             Description,
             Resolution,
             HiddenResolution,
@@ -200,6 +214,12 @@ public static class AdoFields
             "Assigned To",
             ExpectedFormat: ExpectedFormat.PlainText);
 
+        public static readonly AdoField AreaPath = new(
+            "area-path",
+            "System.AreaPath",
+            "Area Path",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly AdoField Description = new(
             "description",
             "System.Description",
@@ -214,6 +234,7 @@ public static class AdoFields
         [
             Title,
             AssignedTo,
+            AreaPath,
             Description,
             AcceptanceCriteria,
         ];

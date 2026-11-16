@@ -198,10 +198,229 @@ public class WorkItemFieldWriterTests
     [Fact]
     public async Task AWriteWithNoFieldsIsRefusedBeforeAnythingIsRead()
     {
-        var result = await WorkItemFieldWriter.WriteAsync(
-            "https://dev.azure.com/storefeeder", "StoreFeeder Classic", "Bug", "1", []);
+        var az = new FakeAz(ItemWith());
+
+        var result = await WriteAsync(az, [], TagChange.None);
 
         result.Ok.Should().BeFalse();
         result.Problem.Should().Be("No fields to write.");
+        az.Calls.Should().BeEmpty();
     }
+
+    private const string Psykers = @"StoreFeeder Classic\Psykers";
+
+    private static string ItemWith(string? tags = null)
+    {
+        var fields = new JsonObject
+        {
+            ["System.AreaPath"] = "StoreFeeder Classic",
+            [Discovery] = "LIVE",
+            [Resolution] = "<p>fixed</p>",
+        };
+        if (tags is not null) fields["System.Tags"] = tags;
+        return new JsonObject { ["fields"] = fields }.ToJsonString();
+    }
+
+    private static Task<WorkItemWriteResult> WriteAsync(FakeAz az, IReadOnlyList<FieldValue> supplied, TagChange tags) =>
+        WorkItemFieldWriter.WriteAsync(
+            az.RunAsync, "https://dev.azure.com/storefeeder", "StoreFeeder Classic", "Bug", "1", supplied, tags);
+
+    private static string ValueAt(JsonArray patch, string refName) =>
+        patch.Single(operation => operation!["path"]!.GetValue<string>() == $"/fields/{refName}")!["value"]!.GetValue<string>();
+
+    private static JsonNode TagOperationIn(JsonArray patch) =>
+        patch.Single(operation => operation!["path"]!.GetValue<string>() == "/fields/System.Tags")!;
+
+    private sealed class FakeAz(string itemJson, string patchStderr = "")
+    {
+        public List<string[]> Calls { get; } = [];
+
+        public List<JsonArray> Patches { get; } = [];
+
+        public Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(params string[] args)
+        {
+            Calls.Add(args);
+            var method = args[Array.IndexOf(args, "--method") + 1];
+            var uri = args[Array.IndexOf(args, "--uri") + 1];
+
+            if (method == "PATCH")
+            {
+                var bodyPath = args[Array.IndexOf(args, "--body") + 1].TrimStart('@');
+                Patches.Add(JsonNode.Parse(File.ReadAllText(bodyPath))!.AsArray());
+                return Task.FromResult(patchStderr.Length > 0 ? (1, "", patchStderr) : (0, "{}", ""));
+            }
+
+            var body = uri.Contains("/workitemtypes/") ? TypeWith((Discovery, null)).ToJsonString() : itemJson;
+            return Task.FromResult((0, body, ""));
+        }
+    }
+
+    [Fact]
+    public void AreaPathIsAPlainTextFieldOnEveryWorkItemType()
+    {
+        foreach (var fields in new[] { AdoFields.Pbi.All, AdoFields.Bug.All, AdoFields.Feature.All })
+        {
+            var areaPath = AdoFields.Resolve("area-path", fields);
+            areaPath.Should().NotBeNull();
+            areaPath!.RefName.Should().Be("System.AreaPath");
+            areaPath.ExpectedFormat.Should().Be(ExpectedFormat.PlainText);
+        }
+    }
+
+    [Fact]
+    public void AnAreaPathKeepsItsBackslashFromTheFileToThePatch()
+    {
+        var content = FieldContent.ConvertFile(Psykers + "\r\n", "area-path.txt", AdoFields.Bug.AreaPath.ExpectedFormat);
+        var patch = WorkItemFieldWriter.BuildPatch([Supplied(AdoFields.Bug.AreaPath, content)], new Dictionary<string, string>());
+
+        patch.ToJsonString().Should().Contain(@"StoreFeeder Classic\\Psykers");
+        ValueAt(JsonNode.Parse(patch.ToJsonString())!.AsArray(), "System.AreaPath").Should().Be(Psykers);
+    }
+
+    [Fact]
+    public void ThePatchCarriesTheTagsOnlyWhenTheyChanged()
+    {
+        var unchanged = WorkItemFieldWriter.BuildPatch(
+            [Supplied(AdoFields.Bug.AreaPath, Psykers)], new Dictionary<string, string>(),
+            WorkItemTags.Merge("Alpha", new TagChange(["alpha"], [])));
+        var changed = WorkItemFieldWriter.BuildPatch(
+            [Supplied(AdoFields.Bug.AreaPath, Psykers)], new Dictionary<string, string>(),
+            WorkItemTags.Merge("Alpha", new TagChange(["Beta"], [])));
+
+        unchanged.Should().HaveCount(1);
+        ValueAt(changed, "System.Tags").Should().Be("Alpha; Beta");
+    }
+
+    [Fact]
+    public async Task TagsAlreadyInPlaceWithNoFieldsWriteNothing()
+    {
+        var az = new FakeAz(ItemWith("Alpha; Beta"));
+
+        var result = await WriteAsync(az, [], new TagChange(["beta", "ALPHA"], ["Gamma"]));
+
+        result.Ok.Should().BeTrue();
+        result.WroteNothing.Should().BeTrue();
+        az.Patches.Should().BeEmpty();
+        az.Calls.Should().ContainSingle("only the work item itself is read");
+    }
+
+    [Fact]
+    public async Task AddedTagsAreMergedIntoTheExistingOnesBeforeTheyAreWritten()
+    {
+        var az = new FakeAz(ItemWith("Alpha; Beta"));
+
+        var result = await WriteAsync(az, [], new TagChange(["beta", "Gamma"], []));
+
+        result.Ok.Should().BeTrue();
+        result.WroteNothing.Should().BeFalse();
+        result.Tags.Added.Should().Equal("Gamma");
+        ValueAt(az.Patches.Single(), "System.Tags").Should().Be("Alpha; Beta; Gamma");
+    }
+
+    [Fact]
+    public async Task AreaPathAndTagsGoUpInOnePatch()
+    {
+        var az = new FakeAz(ItemWith());
+
+        var result = await WriteAsync(az, [Supplied(AdoFields.Bug.AreaPath, Psykers)], new TagChange(["Alpha"], []));
+
+        result.Ok.Should().BeTrue();
+        var patch = az.Patches.Single();
+        ValueAt(patch, "System.AreaPath").Should().Be(Psykers);
+        ValueAt(patch, "System.Tags").Should().Be("Alpha");
+    }
+
+    [Fact]
+    public async Task AFieldIsStillWrittenWhenTheTagsAreAlreadyInPlace()
+    {
+        var az = new FakeAz(ItemWith("Alpha"));
+
+        var result = await WriteAsync(az, [Supplied(AdoFields.Bug.AreaPath, Psykers)], new TagChange(["alpha"], []));
+
+        result.WroteNothing.Should().BeFalse();
+        az.Patches.Single().Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task TagsThatOnlyGrowGoUpAsAnAdd()
+    {
+        var az = new FakeAz(ItemWith("Alpha"));
+
+        await WriteAsync(az, [], new TagChange(["Beta"], []));
+
+        var operation = TagOperationIn(az.Patches.Single());
+        operation["op"]!.GetValue<string>().Should().Be("add");
+        operation["value"]!.GetValue<string>().Should().Be("Alpha; Beta");
+    }
+
+    [Fact]
+    public async Task RemovingATagReplacesTheWholeListSoAdoDropsIt()
+    {
+        var az = new FakeAz(ItemWith("Alpha; Beta; Gamma"));
+
+        var result = await WriteAsync(az, [], new TagChange(["Delta"], ["gamma"]));
+
+        result.Tags.Removed.Should().Equal("Gamma");
+        var operation = TagOperationIn(az.Patches.Single());
+        operation["op"]!.GetValue<string>().Should().Be("replace");
+        operation["value"]!.GetValue<string>().Should().Be("Alpha; Beta; Delta");
+    }
+
+    [Fact]
+    public async Task RemovingTheLastTagRemovesTheField()
+    {
+        var az = new FakeAz(ItemWith("Alpha"));
+
+        var result = await WriteAsync(az, [], new TagChange([], ["ALPHA"]));
+
+        result.Tags.Removed.Should().Equal("Alpha");
+        var operation = TagOperationIn(az.Patches.Single());
+        operation["op"]!.GetValue<string>().Should().Be("remove");
+        operation.AsObject().ContainsKey("value").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnAreaPathAlreadyInPlaceIsNotSentAndWritesNothing()
+    {
+        var az = new FakeAz(ItemWith());
+
+        var result = await WriteAsync(az, [Supplied(AdoFields.Bug.AreaPath, "StoreFeeder Classic")], TagChange.None);
+
+        result.Ok.Should().BeTrue();
+        result.WroteNothing.Should().BeTrue();
+        result.Unchanged.Should().Equal("area-path");
+        az.Patches.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AFieldAlreadyInPlaceIsLeftOutWhileTheTagChangeStillGoesUp()
+    {
+        var az = new FakeAz(ItemWith("Alpha"));
+
+        var result = await WriteAsync(az, [Supplied(AdoFields.Bug.AreaPath, "StoreFeeder Classic")], new TagChange(["Beta"], []));
+
+        result.Supplied.Should().BeEmpty();
+        result.Unchanged.Should().Equal("area-path");
+        az.Patches.Single().Should().ContainSingle()
+            .Which!["path"]!.GetValue<string>().Should().Be("/fields/System.Tags");
+    }
+
+    [Fact]
+    public async Task ARefusalOverAnEmptyDiscoveryAndLiveStatusCarriesAHint()
+    {
+        var az = new FakeAz(
+            ItemWith(),
+            "ERROR: TF401320: Rule Error for field Discovery and Live Status. Error code: Required, InvalidEmpty.");
+
+        var result = await WriteAsync(az, [Supplied(AdoFields.Bug.AreaPath, Psykers)], TagChange.None);
+
+        result.Ok.Should().BeFalse();
+        result.Problem.Should().StartWith("ERROR: TF401320");
+        result.Problem.Should().Contain("discovery-and-live-status.txt");
+    }
+
+    [Fact]
+    public void ARefusalOverAnyOtherFieldIsLeftAsAdoWroteIt() =>
+        WorkItemFieldWriter.ExplainRefusal("TF401320: Rule Error for field Acceptance Criteria.\n")
+            .Should().Be("TF401320: Rule Error for field Acceptance Criteria.");
 }
