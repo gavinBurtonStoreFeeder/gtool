@@ -46,7 +46,7 @@ internal sealed class UserRow : INotifyPropertyChanged
 
     public string InternalUserAccountGuid { get; set; } = "";
 
-    public string? StoredName { get; init; }
+    public string? StoredName { get; set; }
 
     public string NewPassword { get; set; } = "";
 
@@ -81,6 +81,13 @@ public sealed partial class UsersWindow
     private readonly TextBlock _problems = new()
     {
         Foreground = Brushes.IndianRed,
+        TextWrapping = TextWrapping.Wrap,
+        IsVisible = false,
+    };
+
+    private readonly TextBlock _status = new()
+    {
+        Foreground = Brushes.SeaGreen,
         TextWrapping = TextWrapping.Wrap,
         IsVisible = false,
     };
@@ -156,6 +163,7 @@ public sealed partial class UsersWindow
             + "A saved password is never shown again; type a new one to replace it, or leave the box empty to keep it. "
             + "Requesting a token asks you to approve it, and confirm with Windows Hello or your Windows password."));
         page.Children.Add(_problems);
+        page.Children.Add(_status);
         page.Children.Add(editor);
         page.Children.Add(WindowParts.Heading("Live grants"));
         page.Children.Add(_grants);
@@ -163,7 +171,7 @@ public sealed partial class UsersWindow
         RefreshGrants();
 
         var saveButton = new Button { Content = "Save", Padding = new Thickness(24, 6), IsDefault = true };
-        var cancelButton = new Button { Content = "Cancel", Padding = new Thickness(18, 6), IsCancel = true };
+        var cancelButton = new Button { Content = "Close", Padding = new Thickness(18, 6), IsCancel = true };
 
         _window = new Window
         {
@@ -179,7 +187,6 @@ public sealed partial class UsersWindow
                 return;
 
             Save();
-            _window.Close();
         };
         cancelButton.Click += (_, _) => _window.Close();
 
@@ -221,6 +228,7 @@ public sealed partial class UsersWindow
     private bool Validate()
     {
         var problems = CredentialValidation.Users(Users());
+        _status.IsVisible = false;
 
         if (problems.Count == 0)
         {
@@ -251,7 +259,21 @@ public sealed partial class UsersWindow
             _store.Revoke(service, removed[(split + 1)..]);
         }
 
+        _loadedKeys.Clear();
+
+        foreach (var row in _rows)
+        {
+            row.Name = row.Name.Trim();
+            row.StoredName = row.Name;
+            row.NewPassword = "";
+            _loadedKeys.Add(Key(row.Service, row.Name));
+        }
+
         _saved = true;
+        _status.Text = $"Saved {_rows.Count} user(s) at {DateTime.Now:HH:mm:ss}.";
+        _status.IsVisible = true;
+        ShowSelected();
+        RefreshGrants();
     }
 
     private void WireFormToSelection()
