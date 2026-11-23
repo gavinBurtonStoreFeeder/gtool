@@ -1,26 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PublishDir>$(MSBuildThisFileDirectory)..\Publish\plugins\get-sfclassic-rest-token\</PublishDir>
-    <UserSecretsId>b8af256f-a453-46f1-bd1d-bf43c278d586</UserSecretsId>
+    <PublishDir>$(MSBuildThisFileDirectory)..\Publish\plugins\get-sfclassic-tokens\</PublishDir>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\gavin.sdk\gavin.sdk.csproj" />
+    <ProjectReference Include="..\gavin.credentials\gavin.credentials.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="9.*" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="9.*" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="9.*" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="9.*" />
   </ItemGroup>
 
   <ItemGroup>
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="appsettings.Local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('appsettings.Local.json')" />
   </ItemGroup>
 
 </Project>

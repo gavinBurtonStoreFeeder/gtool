@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.PortableExecutable;
+using System.Reflection.Metadata;
 using System.Runtime.Loader;
 using Gavin.Sdk;
 
@@ -44,6 +46,9 @@ public static class PluginLoader
         var plugins = new List<IGavinPlugin>();
         foreach (var dll in Directory.GetFiles(folder, "*.dll"))
         {
+            if (!ReferencesGavinSdk(dll))
+                continue;
+
             try
             {
                 var context = new PluginLoadContext(dll);
@@ -64,5 +69,26 @@ public static class PluginLoader
         }
 
         return plugins;
+    }
+
+    private static bool ReferencesGavinSdk(string dll)
+    {
+        try
+        {
+            using var stream = File.OpenRead(dll);
+            using var pe = new PEReader(stream);
+
+            if (!pe.HasMetadata)
+                return false;
+
+            var metadata = pe.GetMetadataReader();
+
+            return metadata.AssemblyReferences.Any(handle =>
+                metadata.GetString(metadata.GetAssemblyReference(handle).Name) == "gavin.sdk");
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

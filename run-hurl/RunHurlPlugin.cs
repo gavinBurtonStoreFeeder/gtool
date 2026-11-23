@@ -13,13 +13,16 @@ public sealed class RunHurlPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin run-hurl baseurl=<url> user=<name> glob=<pattern> [options]
+          gavin run-hurl baseurl=<url> user=<name> glob=<pattern> [grant=<key>] [options]
           gavin run-hurl help
 
         baseurl=   Base URL of the running API, e.g. https://localhost:44660
                    Give the host, not the /api/v1 suffix: it is added to the baseUrl
                    variable only if the .hurl files expect it. See --api-path.
         user=      Test identity, as named by 'gavin get-sfclassic-service-token list'.
+        grant=     Grant key printed by 'gavin get-sfclassic-service-token' after an
+                   approval. Forwarded as grant=, so the approval window is skipped
+                   until the grant expires. Without it the window opens for each run.
         glob=      Which files to run, e.g. "TestRuns/AB123_thing/**/*.hurl" or
                    "api-examples/products/*.hurl". Matched relative to the current
                    directory, recursively for **, and run in sorted order so AC01
@@ -199,6 +202,18 @@ public sealed class RunHurlPlugin : IGavinPlugin
         return 0;
     }
 
+    public static List<string> TokenCommandArguments(string user, string grant, string tokenFile)
+    {
+        var arguments = new List<string> { "get-sfclassic-service-token", $"user={user}" };
+
+        if (grant.Length > 0)
+            arguments.Add($"grant={grant}");
+
+        arguments.Add("--out");
+        arguments.Add(tokenFile);
+        return arguments;
+    }
+
     private async Task<bool> WriteVariablesFile(Options options, string envFile, string logDir)
     {
         var tokenFile = Path.Combine(logDir, "token.txt");
@@ -209,7 +224,7 @@ public sealed class RunHurlPlugin : IGavinPlugin
         var host = HostExecutable();
         var exitCode = await RunProcessToFile(
             host,
-            ["get-sfclassic-service-token", $"user={options.User}", "--out", tokenFile],
+            TokenCommandArguments(options.User, options.Grant, tokenFile),
             Environment.CurrentDirectory,
             acquireLog);
 
@@ -435,6 +450,8 @@ public sealed class RunHurlPlugin : IGavinPlugin
                 options.BaseUrl = arg[8..].TrimEnd('/');
             else if (arg.StartsWith("user=", StringComparison.OrdinalIgnoreCase))
                 options.User = arg[5..];
+            else if (arg.StartsWith("grant=", StringComparison.OrdinalIgnoreCase))
+                options.Grant = arg[6..];
             else if (arg.StartsWith("glob=", StringComparison.OrdinalIgnoreCase))
                 options.Glob = arg[5..];
             else if (arg == "--output" && i + 1 < args.Length)
@@ -480,6 +497,7 @@ public sealed class RunHurlPlugin : IGavinPlugin
     {
         public string BaseUrl = "";
         public string User = "";
+        public string Grant = "";
         public string Glob = "";
         public string ApiPath = "";
         public string? OutputDir;
