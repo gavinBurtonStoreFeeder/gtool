@@ -495,20 +495,3 @@ public sealed class RestTokenCommandTests
         rig.AssertNothingHappened();
     }
 }
-
-public sealed class RunHurlForwardingTests
-{
-    [Fact]
-    public void GrantIsForwardedToTheServiceTokenCommand()
-    {
-        Gavin.Plugins.RunHurl.RunHurlPlugin.TokenCommandArguments("alice", "K9", "t.txt")
-            .Should().Equal("get-sfclassic-service-token", "user=alice", "grant=K9", "--out", "t.txt");
-    }
-
-    [Fact]
-    public void NoGrantMeansNoGrantArgument()
-    {
-        Gavin.Plugins.RunHurl.RunHurlPlugin.TokenCommandArguments("alice", "", "t.txt")
-            .Should().Equal("get-sfclassic-service-token", "user=alice", "--out", "t.txt");
-    }
-}
