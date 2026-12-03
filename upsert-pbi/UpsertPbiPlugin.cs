@@ -28,6 +28,12 @@ public sealed class UpsertPbiPlugin : IGavinPlugin
           pii-affected -> Personally identifiable information affected (yes or no)
           dpia-required -> Dpia Required (yes or no)
           dpia-decision-summary -> Dpia decision summary
+          requires-live-testing -> Requires live testing (true or false, use requires-live-testing.txt)
+          live-testing-note -> Live Testing Note (plain text, single line, use live-testing-note.txt)
+
+        requires-live-testing takes true or false in any casing. A change that relies on
+        new configuration must set it to true and say in live-testing-note what is to be
+        tested on live.
 
         On update, title.txt retitles the work item. On create it names the new one.
 

@@ -18,6 +18,8 @@
   <Project Path="get-sfclassic-tokens.tests\get-sfclassic-tokens.tests.csproj" />
   <Project Path="list-prs\list-prs.csproj" />
   <Project Path="list-prs.tests\list-prs.tests.csproj" />
+  <Project Path="hide-comment\hide-comment.csproj" />
+  <Project Path="hide-comment.tests\hide-comment.tests.csproj" />
   <Project Path="locate-prs\locate-prs.csproj" />
   <Project Path="post-pr\post-pr.csproj" />
   <Project Path="run-hurl\run-hurl.csproj" />
