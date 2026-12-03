@@ -74,4 +74,55 @@ public class AdoFieldsTests
     public void TheValueListNamesEveryAllowedValue() =>
         AdoFields.ValueList(Discovery).Should().Be(
             "LIVE, Test Env - Also on LIVE, Test Env - LIVE Check Required, Test Env - Not on LIVE");
+
+    [Fact]
+    public void RequiresLiveTestingIsOnPbisAndBugsUnderTheSameKeyAndReferenceName()
+    {
+        AdoFields.Resolve("requires-live-testing", AdoFields.Pbi.All)!.RefName.Should().Be("Custom.Requireslivetesting");
+        AdoFields.Resolve("requires-live-testing", AdoFields.Bug.All)!.RefName.Should().Be("Custom.Requireslivetesting");
+    }
+
+    [Fact]
+    public void LiveTestingNoteIsOnPbisAndBugsUnderTheSameKeyAndReferenceName()
+    {
+        AdoFields.Resolve("live-testing-note", AdoFields.Pbi.All)!.RefName.Should().Be("Custom.LiveTestingNote");
+        AdoFields.Resolve("live-testing-note", AdoFields.Bug.All)!.RefName.Should().Be("Custom.LiveTestingNote");
+    }
+
+    [Theory]
+    [InlineData("requires-live-testing")]
+    [InlineData("live-testing-note")]
+    public void TheLiveTestingFieldsAreNotFeatureFields(string key) =>
+        AdoFields.Resolve(key, AdoFields.Feature.All).Should().BeNull();
+
+    [Theory]
+    [InlineData("true", "true")]
+    [InlineData("TRUE", "true")]
+    [InlineData(" False ", "false")]
+    public void RequiresLiveTestingTakesTrueOrFalseInAnyCasing(string raw, string expected)
+    {
+        AdoFields.TryNormaliseValue(AdoFields.Pbi.RequiresLiveTesting, raw, out var normalised).Should().BeTrue();
+        normalised.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("yes")]
+    [InlineData("1")]
+    [InlineData("")]
+    public void RequiresLiveTestingRefusesAnythingElse(string raw) =>
+        AdoFields.TryNormaliseValue(AdoFields.Pbi.RequiresLiveTesting, raw, out _).Should().BeFalse();
+
+    [Theory]
+    [InlineData("""{"Custom.Requireslivetesting":true}""", "true", true)]
+    [InlineData("""{"Custom.Requireslivetesting":true}""", "false", false)]
+    [InlineData("""{"Custom.Requireslivetesting":false}""", "false", true)]
+    [InlineData("""{"Custom.Requireslivetesting":false}""", "true", false)]
+    [InlineData("""{}""", "true", false)]
+    public void ABooleanFieldAlreadyHoldingTheValueIsNotResent(string fieldsJson, string value, bool expected)
+    {
+        var fields = System.Text.Json.Nodes.JsonNode.Parse(fieldsJson)!.AsObject();
+
+        WorkItemFieldWriter.AlreadyHolds(fields, new FieldValue(AdoFields.Pbi.RequiresLiveTesting, value))
+            .Should().Be(expected);
+    }
 }

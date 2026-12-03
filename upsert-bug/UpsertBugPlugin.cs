@@ -27,6 +27,12 @@ public sealed class UpsertBugPlugin : IGavinPlugin
           acceptance-criteria -> Acceptance Criteria
           testing-criteria -> Testing Criteria
           discovery-and-live-status -> Discovery and Live Status (plain text)
+          requires-live-testing -> Requires live testing (true or false, use requires-live-testing.txt)
+          live-testing-note -> Live Testing Note (plain text, single line, use live-testing-note.txt)
+
+        requires-live-testing takes true or false in any casing. A change that relies on
+        new configuration must set it to true and say in live-testing-note what is to be
+        tested on live.
 
         discovery-and-live-status.txt is required on create, because ADO always
         requires the field and gives it no default. It is sent in the create call

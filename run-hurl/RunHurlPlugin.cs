@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Gavin.Sdk;
@@ -8,6 +7,22 @@ namespace Gavin.Plugins.RunHurl;
 
 public sealed class RunHurlPlugin : IGavinPlugin
 {
+    private readonly IProcessRunner _runner;
+    private readonly HttpMessageHandler _healthHandler;
+
+    public RunHurlPlugin() : this(new ProcessRunner(), new HttpClientHandler
+    {
+        ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+    })
+    {
+    }
+
+    public RunHurlPlugin(IProcessRunner runner, HttpMessageHandler healthHandler)
+    {
+        _runner = runner;
+        _healthHandler = healthHandler;
+    }
+
     public string Command => "run-hurl";
     public string Description => "Run .hurl files against a running API, acquiring the bearer token itself";
 
@@ -19,10 +34,12 @@ public sealed class RunHurlPlugin : IGavinPlugin
         baseurl=   Base URL of the running API, e.g. https://localhost:44660
                    Give the host, not the /api/v1 suffix: it is added to the baseUrl
                    variable only if the .hurl files expect it. See --api-path.
-        user=      Test identity, as named by 'gavin get-sfclassic-service-token list'.
-        grant=     Grant key printed by 'gavin get-sfclassic-service-token' after an
-                   approval. Forwarded as grant=, so the approval window is skipped
-                   until the grant expires. Without it the window opens for each run.
+        user=      Test persona, as named by 'get-token sfclassic-service-token list'.
+        grant=     Grant key from an earlier 1hr or 24hr approval. run-hurl prints
+                   the "Grant:" line get-token gives after such an approval. It is
+                   passed straight through as grant=, so a batch of runs reuses one
+                   approval until the grant expires. Without it the consent window
+                   and Windows Hello open for each run.
         glob=      Which files to run, e.g. "TestRuns/AB123_thing/**/*.hurl" or
                    "api-examples/products/*.hurl". Matched relative to the current
                    directory, recursively for **, and run in sorted order so AC01
@@ -46,11 +63,23 @@ public sealed class RunHurlPlugin : IGavinPlugin
           runId        a fresh random number, which stateful suites use to keep the
                        rows they seed distinct from a previous run's
 
-        The token is acquired by calling 'gavin get-sfclassic-service-token', so the
-        credentials live in exactly one place and this plugin never reads a secret
-        store itself.
+        The token is acquired by running
+          get-token sfclassic-service-token user=<user> [grant=<key>] agent=run-hurl
+            reason="Run <n> hurl files as <user>, matched by '<glob>': <files>"
+            --out <log dir>/token.txt
+        so the password stays in get-token's vault and this plugin never reads a
+        secret store. The reason names at most SfClassicTokenAcquirer.MaxFilesNamedInReason
+        files. The token file is deleted as soon as it is read, and get-token's
+        own output is kept in <log dir>/token-acquire.txt.
 
-        Exit codes: 0 every file passed, 1 at least one failed, 2 could not run.
+        If get-token exits non-zero, run-hurl prints the exit code, its meaning and
+        get-token's output, runs no hurl file and exits 2. The meanings are
+        GetTokenExitCodes: 1 endpoint refused or unreachable, 2 bad usage,
+        3 denied, 4 answered with a message, 5 Windows Hello not verified or timed
+        out, 6 persona not stored. 'get-token help' is the authority.
+
+        Exit codes: 0 every file passed, 1 at least one failed, 2 could not run,
+        including no token.
         """;
 
     private const string JWT_PATTERN = @"eyJ[A-Za-z0-9_.-]{20,}";
@@ -72,11 +101,12 @@ public sealed class RunHurlPlugin : IGavinPlugin
         if (options.Glob.Length == 0)
             return Abort("glob= is required, e.g. glob=\"TestRuns/**/*.hurl\"");
         if (options.User.Length == 0)
-            return Abort("user= is required. Run 'gavin get-sfclassic-service-token list' to see the identities.");
+            return Abort($"user= is required. Run '{SfClassicTokenAcquirer.ListCommand}' to see the personas.");
 
-        var hurlVersion = await TryReadHurlVersion();
-        if (hurlVersion is null)
-            return Abort("hurl is not on PATH.");
+        var hurlVersion = await _runner.RunAsync("hurl", ["--version"], Environment.CurrentDirectory);
+        var hurlVersionLine = hurlVersion.Output.Split('\n', 2)[0].Trim();
+        if (!hurlVersion.Started || hurlVersion.ExitCode != 0 || hurlVersionLine.Length == 0)
+            return Abort($"hurl is not usable: 'hurl --version' exited {hurlVersion.ExitCode}: {hurlVersion.Output.Trim()}");
 
         var files = MatchFiles(options.Glob, out var globRoot);
         if (files.Count == 0)
@@ -94,7 +124,7 @@ public sealed class RunHurlPlugin : IGavinPlugin
         Directory.CreateDirectory(logDir);
 
         Console.WriteLine("run-hurl");
-        Console.WriteLine($"  hurl:   {hurlVersion}");
+        Console.WriteLine($"  hurl:   {hurlVersionLine}");
         Console.WriteLine($"  base:   {options.BaseUrl}");
         Console.WriteLine($"  files:  {files.Count} matched by '{options.Glob}'");
         Console.WriteLine($"  logs:   {logDir}");
@@ -113,9 +143,14 @@ public sealed class RunHurlPlugin : IGavinPlugin
         Console.WriteLine("  health: 200");
 
         var envFile = Path.Combine(logDir, "vars.env");
-        var tokenAcquired = await WriteVariablesFile(options, envFile, logDir);
+        var tokenAcquired = await WriteVariablesFile(options, files, globRoot, envFile, logDir);
         if (!tokenAcquired)
+        {
+            Console.WriteLine();
+            Console.WriteLine("RESULT ABORTED");
+            Console.WriteLine("  reason: no bearer token, so no hurl file was run");
             return 2;
+        }
         Console.WriteLine($"  ident:  {options.User}");
 
         try
@@ -125,7 +160,7 @@ public sealed class RunHurlPlugin : IGavinPlugin
         finally
         {
             if (!options.KeepEnv)
-                TryDelete(envFile);
+                TempFile.Delete(envFile);
         }
     }
 
@@ -159,7 +194,9 @@ public sealed class RunHurlPlugin : IGavinPlugin
                 hurlArgs.Add("--test");
             hurlArgs.Add(file);
 
-            var exitCode = await RunProcessToFile("hurl", hurlArgs, globRoot, verboseLog);
+            var hurlRun = await _runner.RunAsync("hurl", hurlArgs, globRoot);
+            await File.WriteAllTextAsync(verboseLog, hurlRun.Output);
+            var exitCode = hurlRun.ExitCode;
 
             // --very-verbose echoes the Authorization header and the whole variables list, so
             // the log is written with a live bearer token in it. Redact before anyone reads
@@ -202,47 +239,35 @@ public sealed class RunHurlPlugin : IGavinPlugin
         return 0;
     }
 
-    public static List<string> TokenCommandArguments(string user, string grant, string tokenFile)
-    {
-        var arguments = new List<string> { "get-sfclassic-service-token", $"user={user}" };
-
-        if (grant.Length > 0)
-            arguments.Add($"grant={grant}");
-
-        arguments.Add("--out");
-        arguments.Add(tokenFile);
-        return arguments;
-    }
-
-    private async Task<bool> WriteVariablesFile(Options options, string envFile, string logDir)
+    private async Task<bool> WriteVariablesFile(Options options, List<string> files, string globRoot, string envFile, string logDir)
     {
         var tokenFile = Path.Combine(logDir, "token.txt");
         var acquireLog = Path.Combine(logDir, "token-acquire.txt");
 
-        // Shell out to the host rather than reading the secret store here, so the credentials
-        // and the grant live in exactly one plugin.
-        var host = HostExecutable();
-        var exitCode = await RunProcessToFile(
-            host,
-            TokenCommandArguments(options.User, options.Grant, tokenFile),
-            Environment.CurrentDirectory,
-            acquireLog);
+        var request = new TokenRequest(
+            options.User,
+            options.Grant,
+            options.Glob,
+            files.Select(file => Path.GetRelativePath(globRoot, file)).ToList());
 
-        if (exitCode != 0 || !File.Exists(tokenFile) || new FileInfo(tokenFile).Length == 0)
+        var acquisition = await new SfClassicTokenAcquirer(_runner).AcquireAsync(request, Environment.CurrentDirectory, tokenFile);
+        await File.WriteAllTextAsync(acquireLog, acquisition.Output);
+
+        if (!acquisition.IsAcquired)
         {
-            Console.Error.WriteLine($"ERROR: could not acquire a token for '{options.User}' via {host}");
-            if (File.Exists(acquireLog))
-                Console.Error.WriteLine(await File.ReadAllTextAsync(acquireLog));
+            Console.Error.WriteLine($"ERROR: could not acquire a token for '{options.User}': {acquisition.Failure}");
+            Console.Error.WriteLine($"  get-token output, also in {acquireLog}:");
+            Console.Error.WriteLine(acquisition.Output);
             return false;
         }
 
-        var token = (await File.ReadAllTextAsync(tokenFile)).Trim();
-        TryDelete(tokenFile);
+        foreach (var grantLine in acquisition.GrantLines)
+            Console.WriteLine($"  {grantLine}");
 
         var variables = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["baseUrl"] = options.BaseUrl + options.ApiPath,
-            ["accessToken"] = token,
+            ["accessToken"] = acquisition.Token,
             ["runId"] = Random.Shared.Next(100000, 999999).ToString(),
         };
 
@@ -256,16 +281,6 @@ public sealed class RunHurlPlugin : IGavinPlugin
         // Under the log directory, never in the repo: it holds a live bearer token.
         await File.WriteAllTextAsync(envFile, builder.ToString());
         return true;
-    }
-
-    private static string HostExecutable()
-    {
-        var path = Environment.ProcessPath;
-        if (path is not null && Path.GetFileNameWithoutExtension(path).Equals("gavin", StringComparison.OrdinalIgnoreCase))
-            return path;
-
-        // Running under `dotnet run`, so ProcessPath is dotnet itself.
-        return "gavin";
     }
 
     private static List<string> MatchFiles(string pattern, out string root)
@@ -313,75 +328,18 @@ public sealed class RunHurlPlugin : IGavinPlugin
         return slug;
     }
 
-    private static async Task<string?> TryReadHurlVersion()
+    private async Task<string> CheckHealth(string baseUrl)
     {
         try
         {
-            var info = new ProcessStartInfo("hurl", "--version")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var process = Process.Start(info);
-            if (process is null)
-                return null;
-
-            var output = await process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync();
-
-            var firstLine = output.Split('\n', 2)[0].Trim();
-            return firstLine.Length == 0 ? null : firstLine;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static async Task<string> CheckHealth(string baseUrl)
-    {
-        try
-        {
-            using var handler = new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
-            };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+            using var http = new HttpClient(_healthHandler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(15) };
             var response = await http.GetAsync(baseUrl.TrimEnd('/') + "/healthz");
             return ((int)response.StatusCode).ToString();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            return ex is TaskCanceledException ? "timeout" : "unreachable";
+            return ex is TaskCanceledException ? "timeout" : $"unreachable: {ex.Message}";
         }
-    }
-
-    private static async Task<int> RunProcessToFile(string fileName, IReadOnlyList<string> arguments, string workingDirectory, string outputFile)
-    {
-        var info = new ProcessStartInfo(fileName)
-        {
-            WorkingDirectory = workingDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (var argument in arguments)
-            info.ArgumentList.Add(argument);
-
-        using var process = Process.Start(info);
-        if (process is null)
-        {
-            await File.WriteAllTextAsync(outputFile, $"could not start {fileName}");
-            return 127;
-        }
-
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-
-        await File.WriteAllTextAsync(outputFile, await stdout + await stderr);
-        return process.ExitCode;
     }
 
     private static void RedactJwts(string file)
@@ -422,19 +380,6 @@ public sealed class RunHurlPlugin : IGavinPlugin
         }
 
         return output;
-    }
-
-    private static void TryDelete(string file)
-    {
-        try
-        {
-            if (File.Exists(file))
-                File.Delete(file);
-        }
-        catch
-        {
-            // A leftover temp file is not worth failing the run over.
-        }
     }
 
     private static Options ParseArgs(string[] args, out string? error)
