@@ -18,7 +18,6 @@
   <ItemGroup>
     <ProjectReference Include="..\get-sfclassic-tokens\get-sfclassic-tokens.csproj" />
     <ProjectReference Include="..\gavin.credentials\gavin.credentials.csproj" />
-    <ProjectReference Include="..\run-hurl\run-hurl.csproj" />
   </ItemGroup>
 
 </Project>

@@ -21,6 +21,7 @@
   <Project Path="locate-prs\locate-prs.csproj" />
   <Project Path="post-pr\post-pr.csproj" />
   <Project Path="run-hurl\run-hurl.csproj" />
+  <Project Path="run-hurl.tests\run-hurl.tests.csproj" />
   <Project Path="rng\rng.csproj" />
   <Project Path="rng.tests\rng.tests.csproj" />
   <Project Path="throttle\throttle.csproj" />
