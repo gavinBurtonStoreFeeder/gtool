@@ -38,6 +38,8 @@
   <Project Path="set-state.tests\set-state.tests.csproj" />
   <Project Path="upsert-github-reply\upsert-github-reply.csproj" />
   <Project Path="upsert-github-reply.tests\upsert-github-reply.tests.csproj" />
+  <Project Path="upsert-slack-reply\upsert-slack-reply.csproj" />
+  <Project Path="upsert-slack-reply.tests\upsert-slack-reply.tests.csproj" />
   <Project Path="post-pr.tests\post-pr.tests.csproj" />
   <Project Path="upsert-pr-comment.tests\upsert-pr-comment.tests.csproj" />
   <Project Path="upsert-work-item-comment\upsert-work-item-comment.csproj" />
