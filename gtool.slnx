@@ -5,6 +5,8 @@
   <Project Path="attach-file.tests\attach-file.tests.csproj" />
   <Project Path="betterauth-session\betterauth-session.csproj" />
   <Project Path="betterauth-session.tests\betterauth-session.tests.csproj" />
+  <Project Path="betterauth-sign-in\betterauth-sign-in.csproj" />
+  <Project Path="betterauth-sign-in.tests\betterauth-sign-in.tests.csproj" />
   <Project Path="check-port\check-port.csproj" />
   <Project Path="create-branch\create-branch.csproj" />
   <Project Path="get-work-items\get-work-items.csproj" />
