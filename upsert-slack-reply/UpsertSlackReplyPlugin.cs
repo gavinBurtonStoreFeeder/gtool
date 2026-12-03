@@ -2,7 +2,7 @@ using Gavin.Sdk;
 
 namespace Gavin.Plugins.UpsertSlackReply;
 
-public sealed record SlackReplyArguments(string Url, string BodyPath, string AgentName, string? Grant, bool Update, bool DryRun);
+public sealed record SlackReplyArguments(string Url, string BodyPath, ModelName Model, string AgentName, string? Grant, bool Update, bool DryRun);
 
 public sealed record SlackReplyArgumentParse(SlackReplyArguments? Arguments, string Error)
 {
@@ -27,9 +27,9 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin upsert-slack-reply url=<slack permalink> body=<file.md> --grant=<guid>
-          gavin upsert-slack-reply url=<slack permalink> body=<file.md> --grant=<guid> --update
-          gavin upsert-slack-reply url=<slack permalink> body=<file.md> --dry-run
+          gavin upsert-slack-reply url=<slack permalink> body=<file.md> model=<model> --grant=<guid>
+          gavin upsert-slack-reply url=<slack permalink> body=<file.md> model=<model> --grant=<guid> --update
+          gavin upsert-slack-reply url=<slack permalink> body=<file.md> model=<model> --dry-run
 
         url        The Slack permalink of the message you are answering, as copied from Slack.
                    https://<workspace>.slack.com/archives/<channel>/p<digits> names a message,
@@ -45,8 +45,13 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
                    break inside a paragraph is a space, as in any markdown; a blank line starts
                    a new paragraph. &, < and > are escaped, so nothing is escaped by hand, and
                    no mention can be written: <@U...>, <!here> and <!channel> post as text.
-                   Do not sign it: "- Gavin, via Claude Code" is appended, and not doubled if
-                   the file already ends with it.
+                   Do not sign it: "- Gavin, via <model>" is appended, and not doubled if the
+                   last non-empty line is already "- Gavin, via <anything>". A body signed with
+                   a different model is sent as written, with a warning.
+        model      Required, --dry-run included. The name of the model you are running as, e.g.
+                   claude-opus-5-5. It goes into the sign-off. Letters, digits, '.', '-', '_',
+                   '/', ':' and spaces, at most 20 characters. Missing or invalid is refused
+                   before any call.
         --grant=   The get-token grant for the slack adapter, from
                    get-token grant slack <agent-name> "<reason>". It is a read grant: it reads
                    who you are (auth.test) and the thread (conversations.replies), before the
@@ -86,12 +91,10 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
              before retrying, or a retry may post twice.
 
         Examples:
-          gavin upsert-slack-reply url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642121073269 body=C:/tmp/reply.md --dry-run
-          gavin upsert-slack-reply url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642121073269 body=C:/tmp/reply.md --grant=<guid>
-          gavin upsert-slack-reply "url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642200000100?thread_ts=1789642121.073269&cid=C0123ABCD" body=C:/tmp/fix.md --grant=<guid> --update
+          gavin upsert-slack-reply url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642121073269 body=C:/tmp/reply.md model=claude-opus-5-5 --dry-run
+          gavin upsert-slack-reply url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642121073269 body=C:/tmp/reply.md model=claude-opus-5-5 --grant=<guid>
+          gavin upsert-slack-reply "url=https://storefeeder.slack.com/archives/C0123ABCD/p1789642200000100?thread_ts=1789642121.073269&cid=C0123ABCD" body=C:/tmp/fix.md model=claude-opus-5-5 --grant=<guid> --update
         """;
-
-    private const string SignatureWording = "Gavin, via Claude Code";
 
     private readonly SlackApi _slack;
     private readonly TextWriter _out;
@@ -110,7 +113,7 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
 
     public static SlackReplyArgumentParse ParseArguments(string[] args)
     {
-        string? url = null, bodyPath = null, grant = null;
+        string? url = null, bodyPath = null, grant = null, modelArg = null;
         var agentName = DefaultAgentName;
         var update = false;
         var dryRun = false;
@@ -124,6 +127,10 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
             else if (arg.StartsWith("body=", StringComparison.OrdinalIgnoreCase))
             {
                 bodyPath = arg[5..];
+            }
+            else if (arg.StartsWith(ModelName.ArgumentPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                modelArg = arg[ModelName.ArgumentPrefix.Length..];
             }
             else if (arg.StartsWith("agent=", StringComparison.OrdinalIgnoreCase))
             {
@@ -149,7 +156,13 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
 
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(bodyPath))
         {
-            return SlackReplyArgumentParse.Rejected("Missing required argument. Need: url=<slack permalink> body=<file.md>");
+            return SlackReplyArgumentParse.Rejected("Missing required argument. Need: url=<slack permalink> body=<file.md> model=<model>");
+        }
+
+        var model = ModelName.Parse(modelArg);
+        if (!model.IsValid)
+        {
+            return SlackReplyArgumentParse.Rejected(model.Refusal);
         }
 
         if (string.IsNullOrWhiteSpace(agentName))
@@ -162,20 +175,29 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
             return SlackReplyArgumentParse.Rejected("--grant=<guid> is required to check the thread and read the post back. Get one with: get-token grant slack <agent-name> \"<reason>\". Or use --dry-run.");
         }
 
-        return new SlackReplyArgumentParse(new SlackReplyArguments(url, bodyPath, agentName, grant, update, dryRun), "");
+        return new SlackReplyArgumentParse(new SlackReplyArguments(url, bodyPath, model.Model!, agentName, grant, update, dryRun), "");
     }
 
-    public static string BuildText(string markdown)
+    public static SignedBody BuildText(string markdown, ModelName model)
     {
         var lines = SlackMrkdwn.FromMarkdown(markdown).Split('\n').ToList();
         var last = lines.FindLastIndex(line => line.Trim().Length > 0);
 
-        if (last >= 0 && lines[last].Trim().Equals(SlackMrkdwn.Bullet + " " + SignatureWording, StringComparison.OrdinalIgnoreCase))
+        if (last >= 0)
         {
-            lines.RemoveAt(last);
+            var trimmed = lines[last].Trim();
+            var unbulleted = trimmed.StartsWith(SlackMrkdwn.Bullet, StringComparison.Ordinal)
+                ? trimmed[SlackMrkdwn.Bullet.Length..].Trim()
+                : "";
+
+            if (Signature.IsSignatureLine(unbulleted))
+            {
+                lines[last] = "- " + unbulleted;
+            }
         }
 
-        return Signature.Apply(string.Join("\n", lines)).TrimEnd();
+        var signed = Signature.Apply(string.Join("\n", lines), model);
+        return signed with { Text = signed.Text.TrimEnd() };
     }
 
     public async Task<int> RunAsync(string[] args)
@@ -209,7 +231,13 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
         }
 
         var link = linkParse.Link!;
-        var text = BuildText(markdown);
+        var signed = BuildText(markdown, arguments.Model);
+        foreach (var warning in signed.Warnings)
+        {
+            _error.WriteLine(warning);
+        }
+
+        var text = signed.Text;
 
         if (EmDashGuard.Contains(text))
         {

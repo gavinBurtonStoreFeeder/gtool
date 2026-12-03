@@ -5,32 +5,52 @@ namespace Gavin.Sdk;
 /// one it can forget.
 public static class Signature
 {
-    public const string Line = "- Gavin, via Claude Code";
+    private const string Lead = "Gavin, via ";
 
-    private const string Wording = "Gavin, via Claude Code";
+    public static string LineFor(ModelName model) => $"- {Lead}{model.Value}";
 
-    public static string Apply(string body)
+    public static SignedBody Apply(string body, ModelName model)
     {
-        return AlreadySigned(body) ? body : $"{body.TrimEnd()}\n\n{Line}\n";
+        var existing = ExistingSignatureModel(body);
+
+        if (existing is null)
+            return new SignedBody($"{body.TrimEnd()}\n\n{LineFor(model)}\n", []);
+
+        if (existing.Equals(model.Value, StringComparison.OrdinalIgnoreCase))
+            return new SignedBody(body, []);
+
+        return new SignedBody(
+            body,
+            [$"Warning: the body is already signed \"- {Lead}{existing}\", not {ModelName.ArgumentPrefix}{model.Value}; it is posted as written."]);
     }
 
-    /// Looks at the last non-empty line only. A signature that appears inside a quoted block is
-    /// somebody else's, or an earlier reply of ours being quoted back, so it must not count.
-    private static bool AlreadySigned(string body)
+    public static bool IsSignatureLine(string line) => ModelOf(line) is not null;
+
+    private static string? ExistingSignatureModel(string body)
     {
         var lines = body.Replace("\r\n", "\n").Split('\n');
 
         for (var i = lines.Length - 1; i >= 0; i--)
         {
-            var line = lines[i].Trim();
-            if (line.Length == 0)
-            {
+            if (lines[i].Trim().Length == 0)
                 continue;
-            }
 
-            return line.TrimStart('-').Trim().Equals(Wording, StringComparison.OrdinalIgnoreCase);
+            return ModelOf(lines[i]);
         }
 
-        return false;
+        return null;
+    }
+
+    private static string? ModelOf(string line)
+    {
+        var text = line.Trim().TrimStart('-').Trim();
+
+        if (!text.StartsWith(Lead, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var model = text[Lead.Length..].Trim();
+        return model.Length == 0 ? null : model;
     }
 }
+
+public sealed record SignedBody(string Text, IReadOnlyList<string> Warnings);

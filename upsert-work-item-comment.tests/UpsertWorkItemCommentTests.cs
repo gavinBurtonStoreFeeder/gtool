@@ -193,37 +193,49 @@ public class BuildJsonBodyTests
 
 public class BodyPipelineTests
 {
+    private static readonly Gavin.Sdk.ModelName Model = Gavin.Sdk.ModelName.Parse("claude-opus-5-5").Model!;
+
     [Theory]
     [InlineData("a plain body")]
     [InlineData("## A heading\n\nsome prose")]
     public void SignsABodyThatIsNotAlreadySigned(string markdown) =>
-        UpsertWorkItemCommentPlugin.SignAndConvert(markdown).Should().Contain("Gavin, via Claude Code");
+        UpsertWorkItemCommentPlugin.SignAndConvert(markdown, Model).Should().Contain("Gavin, via claude-opus-5-5");
 
     [Theory]
-    [InlineData("a body\n\n- Gavin, via Claude Code")]
-    [InlineData("a body\n\n- Gavin, via Claude Code\n")]
-    [InlineData("a body\n\n-- Gavin, via Claude Code\n")]
+    [InlineData("a body\n\n- Gavin, via claude-opus-5-5")]
+    [InlineData("a body\n\n- Gavin, via claude-opus-5-5\n")]
+    [InlineData("a body\n\n-- Gavin, via claude-opus-5-5\n")]
     public void DoesNotSignTwice(string markdown)
     {
-        var html = UpsertWorkItemCommentPlugin.SignAndConvert(markdown);
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert(markdown, Model);
 
-        CountOccurrences(html, "Gavin, via Claude Code").Should().Be(1);
+        CountOccurrences(html, "Gavin, via ").Should().Be(1);
+    }
+
+    [Fact]
+    public void ABodySignedWithAnotherModelIsKeptAndStillRendersAsAParagraph()
+    {
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert("a body\n\n- Gavin, via gpt-6\n", Model);
+
+        html.Should().Contain("<p>- Gavin, via gpt-6</p>");
+        html.Should().NotContain("claude-opus-5-5");
+        CountOccurrences(html, "Gavin, via ").Should().Be(1);
     }
 
     [Fact]
     public void RendersTheSignOffAsAParagraphNotABulletList()
     {
-        var html = UpsertWorkItemCommentPlugin.SignAndConvert("a body");
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert("a body", Model);
 
-        html.Should().Contain("<p>- Gavin, via Claude Code</p>");
+        html.Should().Contain("<p>- Gavin, via claude-opus-5-5</p>");
         html.Should().NotContain("<li>- Gavin");
-        html.Should().NotContain("<li>Gavin, via Claude Code</li>");
+        html.Should().NotContain("<li>Gavin, via claude-opus-5-5</li>");
     }
 
     [Fact]
     public void ConvertsMarkdownToHtml()
     {
-        var html = UpsertWorkItemCommentPlugin.SignAndConvert("## Heading\n\nsome **bold** prose");
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert("## Heading\n\nsome **bold** prose", Model);
 
         html.Should().Contain("<h2");
         html.Should().Contain("<strong>bold</strong>");
@@ -232,7 +244,7 @@ public class BodyPipelineTests
     [Fact]
     public void PassesRawHtmlStraightThroughSoAnHtmlBodyNeedsNoSeparateMode()
     {
-        var html = UpsertWorkItemCommentPlugin.SignAndConvert("""<div class="x"><p>already html</p></div>""");
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert("""<div class="x"><p>already html</p></div>""", Model);
 
         html.Should().Contain("""<div class="x"><p>already html</p></div>""");
     }
@@ -240,7 +252,7 @@ public class BodyPipelineTests
     [Fact]
     public void KeepsAGenuineBulletListABulletList()
     {
-        var html = UpsertWorkItemCommentPlugin.SignAndConvert("- first\n- second");
+        var html = UpsertWorkItemCommentPlugin.SignAndConvert("- first\n- second", Model);
 
         html.Should().Contain("<li>first</li>");
         html.Should().Contain("<li>second</li>");
@@ -273,6 +285,93 @@ public class BodyPipelineTests
         }
 
         return count;
+    }
+}
+
+public class ModelArgumentTests : IDisposable
+{
+    private readonly List<string> _files = [];
+
+    private string BodyFile(string content)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"wic-test-{Guid.NewGuid():N}.md");
+        File.WriteAllText(path, content);
+        _files.Add(path);
+        return path;
+    }
+
+    public void Dispose()
+    {
+        foreach (var file in _files)
+            File.Delete(file);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("model=", false)]
+    [InlineData("model=   ", false)]
+    [InlineData("model=claude\u2014opus", false)]
+    [InlineData("model=123456789012345678901", false)]
+    [InlineData(null, true)]
+    [InlineData("model=123456789012345678901", true)]
+    public async Task AMissingOrInvalidModelIsRefusedBeforeAnyAzCall(string? modelArg, bool dryRun)
+    {
+        var az = new FakeAz();
+        az.Items["124442"] = ("Bug", "A bug");
+        var plugin = new UpsertWorkItemCommentPlugin(az);
+        var args = new List<string> { "124442", $"body={BodyFile("a body")}" };
+        if (modelArg is not null)
+            args.Add(modelArg);
+        if (dryRun)
+            args.Add("--dry-run");
+
+        var exit = await plugin.RunAsync(args.ToArray());
+
+        exit.Should().Be(1);
+        az.Calls.Should().BeEmpty();
+        az.Bodies.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AValidModelSignsTheCommentThatIsWritten()
+    {
+        var az = new FakeAz();
+        az.Items["124442"] = ("Bug", "A bug");
+        var plugin = new UpsertWorkItemCommentPlugin(az);
+
+        var exit = await plugin.RunAsync(["124442", $"body={BodyFile("a body")}", "model=claude-opus-5-5"]);
+
+        exit.Should().Be(0);
+        az.Bodies.Should().ContainSingle().Which.Should().Contain("- Gavin, via claude-opus-5-5");
+    }
+
+    [Fact]
+    public async Task ADryRunPrintsTheHtmlSignedWithTheModel()
+    {
+        var az = new FakeAz();
+        az.Items["124442"] = ("Bug", "A bug");
+        var plugin = new UpsertWorkItemCommentPlugin(az);
+        var original = Console.Out;
+        using var captured = new StringWriter();
+        Console.SetOut(captured);
+
+        try
+        {
+            await plugin.RunAsync(["124442", $"body={BodyFile("a body")}", "model=claude-opus-5-5", "--dry-run"]);
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        captured.ToString().Should().Contain("<p>- Gavin, via claude-opus-5-5</p>");
+        az.Bodies.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void TheHelpDocumentsModel()
+    {
+        new UpsertWorkItemCommentPlugin(new FakeAz()).HelpText.Should().Contain("model=<model>");
     }
 }
 

@@ -10,14 +10,18 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin upsert-pr-comment repo=<repo-name> pr=<number> body=<file>
-          gavin upsert-pr-comment repo=<repo-name> pr=<number> body=<file> comment-id=<id>
+          gavin upsert-pr-comment repo=<repo-name> pr=<number> body=<file> model=<model>
+          gavin upsert-pr-comment repo=<repo-name> pr=<number> body=<file> model=<model> comment-id=<id>
 
         repo         Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
         pr           PR number.
         body         Path to a text/markdown file containing the comment body. Do not sign it, the
-                     plugin appends "- Gavin, via Claude Code" itself and will not double it up if
-                     you already did.
+                     plugin appends "- Gavin, via <model>" itself and will not double it up if the
+                     last non-empty line is already "- Gavin, via <anything>". A body signed with a
+                     different model is posted as written, with a warning.
+        model        Required. The name of the model you are running as, e.g. claude-opus-5-5. It
+                     goes into the sign-off. Letters, digits, '.', '-', '_', '/', ':' and spaces, at
+                     most 20 characters. Missing or invalid is refused before anything is posted.
         comment-id   Optional. If supplied, updates that comment instead of creating a new one.
                      The comment must belong to the authenticated user.
 
@@ -25,8 +29,8 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
         Prints the comment URL on success.
 
         Examples:
-          gavin upsert-pr-comment repo=sfclassic-database pr=1096 body=C:/tmp/abandonware.md
-          gavin upsert-pr-comment repo=sfclassic-service pr=1481 body=C:/tmp/reply.md comment-id=5327189834
+          gavin upsert-pr-comment repo=sfclassic-database pr=1096 body=C:/tmp/abandonware.md model=claude-opus-5-5
+          gavin upsert-pr-comment repo=sfclassic-service pr=1481 body=C:/tmp/reply.md model=claude-opus-5-5 comment-id=5327189834
         """;
 
     private const string Org = "StoreFeeder";
@@ -56,7 +60,11 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
         }
 
         if (repo is null || pr is null || bodyPath is null)
-            return Error("Missing required argument. Need: repo=<name> pr=<number> body=<file> [comment-id=<id>]");
+            return Error("Missing required argument. Need: repo=<name> pr=<number> body=<file> model=<model> [comment-id=<id>]");
+
+        var model = ModelName.FromArgs(args);
+        if (!model.IsValid)
+            return Error(model.Refusal);
 
         if (!int.TryParse(pr, out _))
             return Error($"pr must be a number, got '{pr}'");
@@ -68,7 +76,10 @@ public sealed class UpsertPrCommentPlugin : IGavinPlugin
             return Error($"comment-id must be a number, got '{commentId}'");
 
         var fullRepo = $"{Org}/{repo}";
-        var body = Signature.Apply(await File.ReadAllTextAsync(bodyPath));
+        var signed = Signature.Apply(await File.ReadAllTextAsync(bodyPath), model.Model!);
+        foreach (var warning in signed.Warnings)
+            Console.Error.WriteLine(warning);
+        var body = signed.Text;
 
         var mentionBlock = MentionGuard.BlockIfMentionsFound(body, $"{fullRepo}#{pr}");
         if (mentionBlock >= 0)

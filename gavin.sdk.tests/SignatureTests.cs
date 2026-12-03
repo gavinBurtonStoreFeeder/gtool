@@ -6,34 +6,57 @@ namespace Gavin.Sdk.Tests;
 
 public class SignatureTests
 {
+    private static readonly ModelName Opus = ModelName.Parse("claude-opus-5-5").Model!;
+
     [Fact]
-    public void AnUnsignedBodyGetsSigned()
+    public void AnUnsignedBodyIsSignedWithTheModelName()
     {
-        Signature.Apply("the answer").Should().Be("the answer\n\n- Gavin, via Claude Code\n");
+        var signed = Signature.Apply("the answer", Opus);
+
+        signed.Text.Should().Be("the answer\n\n- Gavin, via claude-opus-5-5\n");
+        signed.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void LineForNamesTheModel()
+    {
+        Signature.LineFor(Opus).Should().Be("- Gavin, via claude-opus-5-5");
     }
 
     [Fact]
     public void TheSignatureIsSeparatedByABlankLine()
     {
-        var signed = Signature.Apply("line one\nline two");
-
-        signed.Should().Be("line one\nline two\n\n- Gavin, via Claude Code\n");
+        Signature.Apply("line one\nline two", Opus).Text
+            .Should().Be("line one\nline two\n\n- Gavin, via claude-opus-5-5\n");
     }
 
     [Theory]
-    [InlineData("the answer\n\n- Gavin, via Claude Code")]
-    [InlineData("the answer\n\n- Gavin, via Claude Code\n")]
-    [InlineData("the answer\n\n- Gavin, via Claude Code\n\n\n")]
-    [InlineData("the answer\r\n\r\n- Gavin, via Claude Code\r\n")]
-    [InlineData("the answer\n\n  - Gavin, via Claude Code  ")]
-    [InlineData("the answer\n\n- gavin, VIA claude code")]
-    [InlineData("the answer\n\n-- Gavin, via Claude Code")]
-    [InlineData("the answer\n\nGavin, via Claude Code")]
-    public void AnAlreadySignedBodyIsNotSignedTwice(string body)
+    [InlineData("the answer\n\n- Gavin, via claude-opus-5-5")]
+    [InlineData("the answer\n\n- Gavin, via claude-opus-5-5\n")]
+    [InlineData("the answer\n\n- Gavin, via claude-opus-5-5\n\n\n")]
+    [InlineData("the answer\r\n\r\n- Gavin, via claude-opus-5-5\r\n")]
+    [InlineData("the answer\n\n  - Gavin, via claude-opus-5-5  ")]
+    [InlineData("the answer\n\n- gavin, VIA Claude-Opus-5-5")]
+    [InlineData("the answer\n\n-- Gavin, via claude-opus-5-5")]
+    [InlineData("the answer\n\nGavin, via claude-opus-5-5")]
+    public void ABodySignedWithTheSameModelIsNotSignedTwice(string body)
     {
-        var signed = Signature.Apply(body);
+        var signed = Signature.Apply(body, Opus);
 
-        CountOccurrences(signed, "via Claude Code").Should().Be(1);
+        signed.Text.Should().Be(body);
+        signed.Warnings.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("the answer\n\n- Gavin, via Claude Code\n", "Claude Code")]
+    [InlineData("the answer\n\n-- Gavin, via gpt-6\n", "gpt-6")]
+    public void ABodySignedWithAnotherModelIsLeftAloneAndWarned(string body, string otherModel)
+    {
+        var signed = Signature.Apply(body, Opus);
+
+        signed.Text.Should().Be(body);
+        signed.Warnings.Should().ContainSingle()
+            .Which.Should().Contain(otherModel).And.Contain("model=claude-opus-5-5");
     }
 
     [Fact]
@@ -41,36 +64,35 @@ public class SignatureTests
     {
         var body = "> @neil wrote:\n> Done in abc1234.\n>\n> - Gavin, via Claude Code\n\nmy new answer";
 
-        var signed = Signature.Apply(body);
+        var signed = Signature.Apply(body, Opus);
 
-        signed.Should().EndWith("- Gavin, via Claude Code\n");
-        signed.Should().Contain("> - Gavin, via Claude Code", "the quoted one is left alone");
-        CountOccurrences(signed, "via Claude Code").Should().Be(2, "one quoted, one ours");
+        signed.Text.Should().EndWith("my new answer\n\n- Gavin, via claude-opus-5-5\n");
+        signed.Text.Should().Contain("> - Gavin, via Claude Code", "the quoted one is left alone");
+        signed.Warnings.Should().BeEmpty();
     }
 
     [Fact]
     public void TrailingWhitespaceIsTidiedRatherThanSignedAround()
     {
-        Signature.Apply("the answer\n\n\n   \n").Should().Be("the answer\n\n- Gavin, via Claude Code\n");
+        Signature.Apply("the answer\n\n\n   \n", Opus).Text
+            .Should().Be("the answer\n\n- Gavin, via claude-opus-5-5\n");
     }
 
     [Fact]
     public void TheSignatureUsesAPlainHyphenNotAnEmDash()
     {
-        Signature.Line.Should().StartWith("- ");
-        Signature.Line.Should().NotContain("—");
+        Signature.LineFor(Opus).Should().StartWith("- ").And.NotContain(EmDashGuard.EmDash);
     }
 
-    private static int CountOccurrences(string haystack, string needle)
+    [Theory]
+    [InlineData("- Gavin, via claude-opus-5-5", true)]
+    [InlineData("-- Gavin, via anything at all", true)]
+    [InlineData("Gavin, via x", true)]
+    [InlineData("- Gavin, via", false)]
+    [InlineData("> - Gavin, via Claude Code", false)]
+    [InlineData("the answer", false)]
+    public void IsSignatureLineRecognisesAnyModel(string line, bool expected)
     {
-        var count = 0;
-        var index = haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-        while (index >= 0)
-        {
-            count++;
-            index = haystack.IndexOf(needle, index + needle.Length, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return count;
+        Signature.IsSignatureLine(line).Should().Be(expected);
     }
 }

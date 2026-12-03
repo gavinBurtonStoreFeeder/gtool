@@ -33,12 +33,16 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin upsert-work-item-comment <work-item-id> body=<path> [comment-id=<id>] [--dry-run]
+          gavin upsert-work-item-comment <work-item-id> body=<path> model=<model> [comment-id=<id>] [--dry-run]
 
         Arguments:
           <work-item-id>   The work item to comment on. Accepts 124442, #124442, AB#124442
                            or a work item URL, with or without a trailing slash or query string.
           body=<path>      Path to a markdown file holding the comment.
+          model=<model>    Required, --dry-run included. The name of the model you are running
+                           as, e.g. claude-opus-5-5. It goes into the sign-off. Letters, digits,
+                           '.', '-', '_', '/', ':' and spaces, at most 20 characters. Missing or
+                           invalid is refused before any call to Azure DevOps.
           comment-id=<id>  Replace the comment with this id instead of adding a new one.
           --dry-run        Print the exact signed HTML that would be sent and write nothing.
 
@@ -46,7 +50,9 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
         Raw HTML written inside the markdown passes through untouched, so a body that is already
         HTML needs no separate mode.
 
-        The sign-off is appended here, and only when the body does not already end with one.
+        The sign-off "- Gavin, via <model>" is appended here, and only when the last non-empty
+        line is not already "- Gavin, via <anything>". A body signed with a different model is
+        sent as written, with a warning.
 
         Em dashes are rejected. So is an @mention of an AI agent, before anything is sent.
 
@@ -57,9 +63,9 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
         a replacement must come back with a version higher than the one it replaced.
 
         Examples:
-          gavin upsert-work-item-comment 124442 body=reply.md
-          gavin upsert-work-item-comment AB#124442 body=reply.md --dry-run
-          gavin upsert-work-item-comment 124442 body=correction.md comment-id=27054693
+          gavin upsert-work-item-comment 124442 body=reply.md model=claude-opus-5-5
+          gavin upsert-work-item-comment AB#124442 body=reply.md model=claude-opus-5-5 --dry-run
+          gavin upsert-work-item-comment 124442 body=correction.md model=claude-opus-5-5 comment-id=27054693
         """;
 
     private const string Org = "https://dev.azure.com/storefeeder";
@@ -82,6 +88,7 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
         string? workItemId = null;
         string? bodyPath = null;
         string? commentId = null;
+        string? modelArg = null;
         var dryRun = false;
 
         foreach (var arg in args)
@@ -112,6 +119,12 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
                 continue;
             }
 
+            if (TryValue(arg, "model", out var modelValue))
+            {
+                modelArg = modelValue;
+                continue;
+            }
+
             if (workItemId is not null)
                 return Error($"Unexpected argument: '{arg}'");
 
@@ -123,10 +136,14 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
         }
 
         if (workItemId is null)
-            return Error("Usage: gavin upsert-work-item-comment <work-item-id> body=<path> [comment-id=<id>] [--dry-run]");
+            return Error("Usage: gavin upsert-work-item-comment <work-item-id> body=<path> model=<model> [comment-id=<id>] [--dry-run]");
 
         if (string.IsNullOrWhiteSpace(bodyPath))
             return Error("No body given. Add body=<path> naming a markdown file.");
+
+        var model = ModelName.Parse(modelArg);
+        if (!model.IsValid)
+            return Error(model.Refusal);
 
         if (commentId is not null && !IsPositiveId(commentId))
             return Error($"Not a comment id: '{commentId}'");
@@ -142,13 +159,15 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
         if (ContainsEmDash(markdown))
             return Error($"{bodyPath} contains an em dash -- replace it and re-run.");
 
-        var signed = Signature.Apply(markdown);
+        var signed = Signature.Apply(markdown, model.Model!);
+        foreach (var warning in signed.Warnings)
+            Console.Error.WriteLine(warning);
 
-        var mentionExit = MentionGuard.BlockIfMentionsFound(signed, $"work item comment on AB#{workItemId}");
+        var mentionExit = MentionGuard.BlockIfMentionsFound(signed.Text, $"work item comment on AB#{workItemId}");
         if (mentionExit >= 0)
             return mentionExit;
 
-        var html = SignAndConvert(markdown);
+        var html = MarkdownConverter.ToHtml(EscapeTrailingSignature(signed.Text));
 
         var outcome = await ApplyAsync(workItemId, html, commentId, dryRun);
 
@@ -253,17 +272,19 @@ public sealed class UpsertWorkItemCommentPlugin : IGavinPlugin
     public static bool ContainsEmDash(string text) =>
         EmDashGuard.Contains(text);
 
-    public static string SignAndConvert(string markdown) =>
-        MarkdownConverter.ToHtml(EscapeTrailingSignature(Signature.Apply(markdown)));
+    public static string SignAndConvert(string markdown, ModelName model) =>
+        MarkdownConverter.ToHtml(EscapeTrailingSignature(Signature.Apply(markdown, model).Text));
 
     public static string EscapeTrailingSignature(string signedMarkdown)
     {
         var trimmed = signedMarkdown.TrimEnd();
+        var lastLineStart = trimmed.LastIndexOf('\n') + 1;
+        var lastLine = trimmed[lastLineStart..].Trim();
 
-        if (!trimmed.EndsWith(Signature.Line, StringComparison.Ordinal))
+        if (!lastLine.StartsWith("- ", StringComparison.Ordinal) || !Signature.IsSignatureLine(lastLine))
             return signedMarkdown;
 
-        return string.Concat(trimmed.AsSpan(0, trimmed.Length - Signature.Line.Length), "\\", Signature.Line, "\n");
+        return string.Concat(trimmed.AsSpan(0, lastLineStart), "\\", lastLine, "\n");
     }
 
     public static string NormaliseId(string arg)

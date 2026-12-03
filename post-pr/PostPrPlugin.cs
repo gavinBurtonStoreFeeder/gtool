@@ -9,18 +9,24 @@ public sealed class PostPrPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin post-code-review repo=<repo-name> pr=<number> path=<body-file> state=<approve|request-changes|comment>
-          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> comments=<comments-file>
-          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> comments=<c> --dry-run
+          gavin post-code-review repo=<repo-name> pr=<number> path=<body-file> state=<approve|request-changes|comment> model=<model>
+          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> model=<m> comments=<comments-file>
+          gavin post-code-review repo=<r> pr=<n> path=<body-file> state=<s> model=<m> comments=<c> --dry-run
 
         repo       Short repo name (e.g. sfclassic-service). Resolved as StoreFeeder/<repo>.
         pr         PR number.
         path       Path to a text file containing the review summary body. Do not sign it, the
-                   plugin appends "- Gavin, via Claude Code" to the summary itself and will not
-                   double it up if you already did. Inline comments are left unsigned.
+                   plugin appends "- Gavin, via <model>" to the summary itself and will not double
+                   it up if the last non-empty line is already "- Gavin, via <anything>". A summary
+                   signed with a different model is posted as written, with a warning. Inline
+                   comments are left unsigned.
         state      One of: approve, request-changes, comment.
+        model      Required, --dry-run included. The name of the model you are running as, e.g.
+                   claude-opus-5-5. It goes into the sign-off. Letters, digits, '.', '-', '_', '/',
+                   ':' and spaces, at most 20 characters. Missing or invalid is refused before
+                   anything is posted.
         comments   Optional. Path to a file of per-file, per-line comments (format below).
-        --dry-run  Print what would be posted, and post nothing.
+        --dry-run  Print what would be posted, signature included, and post nothing.
 
         The summary and every inline comment are submitted in ONE call, so a review never lands
         half-posted. There is no separate "comments to follow" step.
@@ -76,7 +82,11 @@ public sealed class PostPrPlugin : IGavinPlugin
         }
 
         if (repo is null || pr is null || path is null || state is null)
-            return Error("Missing required argument. Need: repo=<name> pr=<number> path=<file> state=<approve|request-changes|comment>");
+            return Error("Missing required argument. Need: repo=<name> pr=<number> path=<file> state=<approve|request-changes|comment> model=<model>");
+
+        var model = ModelName.FromArgs(args);
+        if (!model.IsValid)
+            return Error(model.Refusal);
 
         if (!int.TryParse(pr, out _))
             return Error($"pr must be a number, got '{pr}'");
@@ -88,7 +98,10 @@ public sealed class PostPrPlugin : IGavinPlugin
             return Error($"Invalid state '{state}'. Must be: approve, request-changes, comment");
 
         var fullRepo = $"{Org}/{repo}";
-        var body = Signature.Apply(await File.ReadAllTextAsync(path));
+        var signed = Signature.Apply(await File.ReadAllTextAsync(path), model.Model!);
+        foreach (var warning in signed.Warnings)
+            Console.Error.WriteLine(warning);
+        var body = signed.Text;
 
         var comments = Array.Empty<InlineComment>() as IReadOnlyList<InlineComment>;
 

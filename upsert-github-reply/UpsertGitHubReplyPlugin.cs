@@ -9,16 +9,22 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
 
     public string HelpText => """
         Usage:
-          gavin upsert-github-reply url=<github-url> body=<file.md>
-          gavin upsert-github-reply url=<github-url> body=<file.md> --update
-          gavin upsert-github-reply url=<github-url> body=<file.md> --quote=enable
-          gavin upsert-github-reply url=<github-url> body=<file.md> --dry-run
+          gavin upsert-github-reply url=<github-url> body=<file.md> model=<model>
+          gavin upsert-github-reply url=<github-url> body=<file.md> model=<model> --update
+          gavin upsert-github-reply url=<github-url> body=<file.md> model=<model> --quote=enable
+          gavin upsert-github-reply url=<github-url> body=<file.md> model=<model> --dry-run
 
         url            The browser url of the thing you are answering, fragment included. The
                        fragment is what says which kind of entity it is, so keep it.
         body           Path to a markdown file holding the reply. Sent as markdown, not converted:
                        GitHub renders it itself. Do not sign it, the plugin appends
-                       "- Gavin, via Claude Code" itself and will not double it up if you already did.
+                       "- Gavin, via <model>" itself and will not double it up if the last
+                       non-empty line is already "- Gavin, via <anything>". A body signed with a
+                       different model is posted as written, with a warning.
+        model          Required, --dry-run included. The name of the model you are running as,
+                       e.g. claude-opus-5-5. It goes into the sign-off. Letters, digits, '.', '-',
+                       '_', '/', ':' and spaces, at most 20 characters. Missing or invalid is
+                       refused before any call to GitHub.
         --update       Replace the comment the url names, instead of answering it. This is how a
                        reply of your own gets corrected: paste the url of the comment to fix.
                        GitHub refuses somebody else's comment with a 403.
@@ -26,7 +32,8 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
                        is disable. Ignored where the url names a conversation rather than something
                        somebody said, where the reply is already threaded under the original, and
                        under --update.
-        --dry-run      Print the exact body, and the method and path it would reach, writing nothing.
+        --dry-run      Print the exact body, signature included, and the method and path it would
+                       reach, writing nothing.
 
         No repo= or pr= argument: the url already carries the owner, repo and ids, and asking twice
         only invites a mismatch. No comment-id= either, for the same reason: with --update the url
@@ -53,9 +60,9 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
         --update has nothing to replace there and is refused.
 
         Examples:
-          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1501#discussion_r3861838428 body=C:/tmp/reply.md
-          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1533#discussion_r3966805067 body=C:/tmp/fix.md --update
-          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic/pull/8998#issuecomment-5413098380 body=C:/tmp/reply.md --quote=enable
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1501#discussion_r3861838428 body=C:/tmp/reply.md model=claude-opus-5-5
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic-service/pull/1533#discussion_r3966805067 body=C:/tmp/fix.md model=claude-opus-5-5 --update
+          gavin upsert-github-reply url=https://github.com/StoreFeeder/sfclassic/pull/8998#issuecomment-5413098380 body=C:/tmp/reply.md model=claude-opus-5-5 --quote=enable
         """;
 
     private readonly IGitHubRunner _gh;
@@ -71,7 +78,7 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
 
     public async Task<int> RunAsync(string[] args)
     {
-        string? url = null, bodyPath = null;
+        string? url = null, bodyPath = null, modelArg = null;
         var dryRun = false;
         var quote = false;
         var update = false;
@@ -85,6 +92,10 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
             else if (arg.StartsWith("body=", StringComparison.OrdinalIgnoreCase))
             {
                 bodyPath = arg[5..];
+            }
+            else if (arg.StartsWith(ModelName.ArgumentPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                modelArg = arg[ModelName.ArgumentPrefix.Length..];
             }
             else if (arg.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
             {
@@ -118,7 +129,13 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
 
         if (url is null || bodyPath is null)
         {
-            return Fail("Missing required argument. Need: url=<github-url> body=<file.md>");
+            return Fail("Missing required argument. Need: url=<github-url> body=<file.md> model=<model>");
+        }
+
+        var model = ModelName.Parse(modelArg);
+        if (!model.IsValid)
+        {
+            return Fail(model.Refusal);
         }
 
         if (!File.Exists(bodyPath))
@@ -177,7 +194,13 @@ public sealed class UpsertGitHubReplyPlugin : IGavinPlugin
         }
 
         // Signed last, so the signature sits at the bottom rather than above a quote block.
-        body = Signature.Apply(body);
+        var signed = Signature.Apply(body, model.Model!);
+        foreach (var warning in signed.Warnings)
+        {
+            Console.Error.WriteLine(warning);
+        }
+
+        body = signed.Text;
 
         if (dryRun)
         {

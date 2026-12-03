@@ -380,7 +380,9 @@ public class MentionGateTests
 
 public class PostCodeReviewPluginTests
 {
-    private static string[] Args(string body, string? comments = null, bool dryRun = false)
+    private const string Model = "claude-opus-5-5";
+
+    private static string[] Args(string body, string? comments = null, bool dryRun = false, string? model = Model)
     {
         var args = new List<string>
         {
@@ -389,6 +391,9 @@ public class PostCodeReviewPluginTests
             $"path={body}",
             "state=comment",
         };
+
+        if (model is not null)
+            args.Add($"model={model}");
 
         if (comments is not null)
             args.Add($"comments={comments}");
@@ -434,7 +439,7 @@ public class PostCodeReviewPluginTests
         gh.Calls.Should().ContainSingle("the summary and its inline comments must land atomically");
 
         using var doc = JsonDocument.Parse(gh.Calls[0].Json);
-        doc.RootElement.GetProperty("body").GetString().Should().Be("the summary\n\n- Gavin, via Claude Code\n");
+        doc.RootElement.GetProperty("body").GetString().Should().Be("the summary\n\n- Gavin, via claude-opus-5-5\n");
         doc.RootElement.GetProperty("comments").GetArrayLength().Should().Be(2);
     }
 
@@ -449,6 +454,49 @@ public class PostCodeReviewPluginTests
 
         exit.Should().Be(0);
         gh.Calls.Should().BeEmpty("a dry run that quietly posts is the worst bug this tool could have");
+    }
+
+    [Fact]
+    public async Task A_dry_run_prints_the_summary_signed_with_the_model()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+        var captured = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(captured);
+
+        try
+        {
+            await plugin.RunAsync(Args(files.Write("the summary"), dryRun: true));
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        captured.ToString().Should().Contain(@"the summary\n\n- Gavin, via claude-opus-5-5\n");
+        gh.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("claude\u2014opus", false)]
+    [InlineData("123456789012345678901", false)]
+    [InlineData(null, true)]
+    [InlineData("claude\u2014opus", true)]
+    public async Task A_missing_or_invalid_model_posts_nothing(string? model, bool dryRun)
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+
+        var exit = await plugin.RunAsync(Args(files.Write("the summary"), dryRun: dryRun, model: model));
+
+        exit.Should().Be(1);
+        gh.Calls.Should().BeEmpty();
     }
 
     [Fact]
@@ -598,6 +646,12 @@ public class PostCodeReviewPluginTests
     }
 
     [Fact]
+    public void The_help_documents_model()
+    {
+        new PostPrPlugin(new FakeGitHub()).HelpText.Should().Contain("model=<model>");
+    }
+
+    [Fact]
     public async Task The_summary_is_signed()
     {
         using var files = new TempFiles();
@@ -606,7 +660,7 @@ public class PostCodeReviewPluginTests
 
         await plugin.RunAsync(Args(files.Write("the summary")));
 
-        gh.Calls[0].Json.Should().Contain("- Gavin, via Claude Code");
+        gh.Calls[0].Json.Should().Contain("- Gavin, via claude-opus-5-5");
     }
 
     [Fact]
@@ -616,9 +670,23 @@ public class PostCodeReviewPluginTests
         var gh = new FakeGitHub();
         var plugin = new PostPrPlugin(gh);
 
-        await plugin.RunAsync(Args(files.Write("the summary\n\n- Gavin, via Claude Code\n")));
+        await plugin.RunAsync(Args(files.Write("the summary\n\n- Gavin, via claude-opus-5-5\n")));
 
         SignatureCount(gh.Calls[0].Json).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_summary_signed_with_another_model_is_posted_as_written()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new PostPrPlugin(gh);
+
+        var exit = await plugin.RunAsync(Args(files.Write("the summary\n\n- Gavin, via gpt-6\n")));
+
+        exit.Should().Be(0);
+        using var doc = JsonDocument.Parse(gh.Calls[0].Json);
+        doc.RootElement.GetProperty("body").GetString().Should().Be("the summary\n\n- Gavin, via gpt-6\n");
     }
 
     [Fact]
@@ -641,11 +709,11 @@ public class PostCodeReviewPluginTests
     private static int SignatureCount(string json)
     {
         var count = 0;
-        var index = json.IndexOf("via Claude Code", StringComparison.Ordinal);
+        var index = json.IndexOf("Gavin, via ", StringComparison.Ordinal);
         while (index >= 0)
         {
             count++;
-            index = json.IndexOf("via Claude Code", index + 1, StringComparison.Ordinal);
+            index = json.IndexOf("Gavin, via ", index + 1, StringComparison.Ordinal);
         }
 
         return count;

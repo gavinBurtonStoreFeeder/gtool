@@ -9,6 +9,8 @@ namespace Gavin.Plugins.UpsertGitHubReply.Tests;
 /// parser that happened to depend on position would fail here.
 public static class Fixtures
 {
+    public const string ModelArg = "model=claude-opus-5-5";
+
     /// POST /repos/{o}/{r}/pulls/{n}/comments/{id}/replies, and GET of a review comment.
     public const string ReviewCommentReply = """
         {
@@ -470,7 +472,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
         exit.Should().Be(0);
@@ -486,7 +488,7 @@ public class PluginTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
         gh.GetPaths.Should().BeEmpty("default is --quote=disable");
@@ -501,7 +503,7 @@ public class PluginTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             "--quote=enable"
         ]);
 
@@ -517,7 +519,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             "--quote=enable"
         ]);
 
@@ -536,7 +538,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             flag
         ]);
 
@@ -555,7 +557,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             flag
         ]);
 
@@ -571,7 +573,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             "--dry-run"
         ]);
 
@@ -587,6 +589,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
+            Fixtures.ModelArg,
             "body=C:/tmp/definitely-not-here-9e8d7c.md"
         ]);
 
@@ -602,7 +605,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("   \n  ")}"
+            Fixtures.ModelArg, $"body={BodyFile("   \n  ")}"
         ]);
 
         exit.Should().Be(1);
@@ -617,7 +620,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/releases/tag/v1",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
         exit.Should().Be(1);
@@ -644,7 +647,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}",
             "--force"
         ]);
 
@@ -660,7 +663,7 @@ public class PluginTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
         exit.Should().Be(1);
@@ -674,10 +677,69 @@ public class PluginTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
-        gh.Posts.Single().Json.Should().Contain("- Gavin, via Claude Code");
+        gh.Posts.Single().Json.Should().Contain("- Gavin, via claude-opus-5-5");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("model=")]
+    [InlineData("model=   ")]
+    [InlineData("model=claude\u2014opus")]
+    [InlineData("model=123456789012345678901")]
+    public async Task AMissingOrInvalidModelIsRefusedBeforeAnyCall(string? modelArg)
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+        var args = new List<string>
+        {
+            "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
+            $"body={BodyFile("the answer")}",
+            "--quote=enable",
+        };
+        if (modelArg is not null)
+        {
+            args.Add(modelArg);
+        }
+
+        var exit = await plugin.RunAsync(args.ToArray());
+
+        exit.Should().Be(1);
+        gh.Calls.Should().BeEmpty("the quote fetch is a call too, and must not happen");
+    }
+
+    [Fact]
+    public async Task ADryRunWithoutAModelIsRefused()
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+
+        var exit = await plugin.RunAsync([
+            "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
+            $"body={BodyFile("the answer")}",
+            "--dry-run"
+        ]);
+
+        exit.Should().Be(1);
+        gh.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ABodySignedWithAnotherModelIsPostedAsWritten()
+    {
+        var gh = new FakeGitHub();
+        var plugin = new UpsertGitHubReplyPlugin(gh);
+
+        var exit = await plugin.RunAsync([
+            "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
+            Fixtures.ModelArg, $"body={BodyFile("the answer\n\n- Gavin, via gpt-6\n")}"
+        ]);
+
+        exit.Should().Be(0);
+        var json = gh.Posts.Single().Json;
+        json.Should().Contain("- Gavin, via gpt-6").And.NotContain("claude-opus-5-5");
     }
 
     [Fact]
@@ -688,12 +750,12 @@ public class PluginTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer\n\n- Gavin, via Claude Code\n")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer\n\n- Gavin, via claude-opus-5-5\n")}"
         ]);
 
         var json = gh.Posts.Single().Json;
-        var first = json.IndexOf("via Claude Code", StringComparison.Ordinal);
-        json.IndexOf("via Claude Code", first + 1, StringComparison.Ordinal)
+        var first = json.IndexOf("Gavin, via ", StringComparison.Ordinal);
+        json.IndexOf("Gavin, via ", first + 1, StringComparison.Ordinal)
             .Should().Be(-1, "the plugin must not double a signature the caller already wrote");
     }
 
@@ -705,15 +767,15 @@ public class PluginTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#issuecomment-9",
-            $"body={BodyFile("my answer")}",
+            Fixtures.ModelArg, $"body={BodyFile("my answer")}",
             "--quote=enable"
         ]);
 
         var json = gh.Posts.Single().Json;
         json.IndexOf("wrote:", StringComparison.Ordinal)
-            .Should().BeLessThan(json.IndexOf("via Claude Code", StringComparison.Ordinal));
+            .Should().BeLessThan(json.IndexOf("via claude-opus-5-5", StringComparison.Ordinal));
         json.IndexOf("my answer", StringComparison.Ordinal)
-            .Should().BeLessThan(json.IndexOf("via Claude Code", StringComparison.Ordinal));
+            .Should().BeLessThan(json.IndexOf("via claude-opus-5-5", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -729,7 +791,7 @@ public class PluginTests : IDisposable
         {
             await plugin.RunAsync([
                 "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-                $"body={BodyFile("the answer")}",
+                Fixtures.ModelArg, $"body={BodyFile("the answer")}",
                 "--dry-run"
             ]);
         }
@@ -739,7 +801,7 @@ public class PluginTests : IDisposable
         }
 
         captured.ToString().Should().Contain("the answer");
-        captured.ToString().Should().Contain("- Gavin, via Claude Code");
+        captured.ToString().Should().Contain("the answer\n\n- Gavin, via claude-opus-5-5");
         gh.Calls.Should().BeEmpty();
     }
 
@@ -760,6 +822,7 @@ public class PluginTests : IDisposable
         plugin.HelpText.Should().Contain("--quote=enable");
         plugin.HelpText.Should().Contain("--update");
         plugin.HelpText.Should().Contain("discussion_r");
+        plugin.HelpText.Should().Contain("model=<model>");
     }
 }
 
@@ -793,7 +856,7 @@ public class UpdateTests : IDisposable
     {
         var gh = new FakeGitHub();
         var plugin = new UpsertGitHubReplyPlugin(gh);
-        string[] args = ["url=" + url, $"body={BodyFile("the correction")}", "--update", .. extra];
+        string[] args = ["url=" + url, Fixtures.ModelArg, $"body={BodyFile("the correction")}", "--update", .. extra];
 
         var exit = await plugin.RunAsync(args);
 
@@ -855,7 +918,7 @@ public class UpdateTests : IDisposable
     {
         var gh = await Update("https://github.com/StoreFeeder/x/pull/1#discussion_r9");
 
-        gh.Writes.Single().Json.Should().Contain("- Gavin, via Claude Code");
+        gh.Writes.Single().Json.Should().Contain("- Gavin, via claude-opus-5-5");
     }
 
     [Theory]
@@ -866,7 +929,7 @@ public class UpdateTests : IDisposable
         var gh = new FakeGitHub();
         var plugin = new UpsertGitHubReplyPlugin(gh);
 
-        var exit = await plugin.RunAsync([$"url={url}", $"body={BodyFile("the correction")}", "--update"]);
+        var exit = await plugin.RunAsync([$"url={url}", Fixtures.ModelArg, $"body={BodyFile("the correction")}", "--update"]);
 
         exit.Should().Be(1);
         gh.Calls.Should().BeEmpty();
@@ -889,7 +952,7 @@ public class UpdateTests : IDisposable
 
         var exit = await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the correction")}",
+            Fixtures.ModelArg, $"body={BodyFile("the correction")}",
             "--update",
             "--dry-run"
         ]);
@@ -906,7 +969,7 @@ public class UpdateTests : IDisposable
 
         await plugin.RunAsync([
             "url=https://github.com/StoreFeeder/x/pull/1#discussion_r9",
-            $"body={BodyFile("the answer")}"
+            Fixtures.ModelArg, $"body={BodyFile("the answer")}"
         ]);
 
         var write = gh.Writes.Single();

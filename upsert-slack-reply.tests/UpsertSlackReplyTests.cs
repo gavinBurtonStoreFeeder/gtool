@@ -178,24 +178,53 @@ public sealed class MrkdwnTests
     }
 }
 
+public static class Signing
+{
+    public const string ModelArg = "model=claude-opus-5-5";
+
+    public const string SignedAs = "- Gavin, via claude-opus-5-5";
+
+    public static readonly ModelName Model = ModelName.Parse("claude-opus-5-5").Model!;
+}
+
 public sealed class TextTests
 {
+    private const string SignedAs = Signing.SignedAs;
+
     [Fact]
     public void The_text_is_signed_once()
     {
-        UpsertSlackReplyPlugin.BuildText("Thanks Mark.").Should().Be("Thanks Mark.\n\n" + Signature.Line);
+        var signed = UpsertSlackReplyPlugin.BuildText("Thanks Mark.", Signing.Model);
+
+        signed.Text.Should().Be("Thanks Mark.\n\n" + SignedAs);
+        signed.Warnings.Should().BeEmpty();
     }
 
     [Theory]
-    [InlineData("Thanks Mark.\n\n- Gavin, via Claude Code\n")]
-    [InlineData("Thanks Mark.\n\n-- Gavin, via Claude Code")]
+    [InlineData("Thanks Mark.\n\n- Gavin, via claude-opus-5-5\n")]
+    [InlineData("Thanks Mark.\n\n-- Gavin, via claude-opus-5-5")]
     public void A_body_already_signed_is_not_signed_twice_and_the_signature_is_not_a_bullet(string markdown)
     {
-        var text = UpsertSlackReplyPlugin.BuildText(markdown);
+        var text = UpsertSlackReplyPlugin.BuildText(markdown, Signing.Model).Text;
 
-        text.Should().EndWith("Gavin, via Claude Code");
-        text.Split("Gavin, via Claude Code").Should().HaveCount(2);
+        text.Should().EndWith("Gavin, via claude-opus-5-5");
+        text.Split("Gavin, via ").Should().HaveCount(2);
         text.Should().NotContain(SlackMrkdwn.Bullet);
+    }
+
+    [Fact]
+    public void The_help_documents_model()
+    {
+        new UpsertSlackReplyPlugin(new FakeGetToken(), TextWriter.Null, TextWriter.Null).HelpText.Should().Contain("model=<model>");
+    }
+
+    [Fact]
+    public void A_body_signed_with_another_model_is_kept_as_written_and_warned()
+    {
+        var signed = UpsertSlackReplyPlugin.BuildText("Thanks Mark.\n\n- Gavin, via gpt-6\n", Signing.Model);
+
+        signed.Text.Should().Be("Thanks Mark.\n\n- Gavin, via gpt-6");
+        signed.Warnings.Should().ContainSingle().Which.Should().Contain("gpt-6");
     }
 }
 
@@ -229,7 +258,11 @@ public sealed class RunTests : IDisposable
         return path;
     }
 
-    private Task<int> Run(params string[] args) => new UpsertSlackReplyPlugin(_getToken, _out, _err).RunAsync(args);
+    private const string SignedAs = Signing.SignedAs;
+
+    private Task<int> Run(params string[] args) => RunWithoutDefaultModel([Signing.ModelArg, .. args]);
+
+    private Task<int> RunWithoutDefaultModel(params string[] args) => new UpsertSlackReplyPlugin(_getToken, _out, _err).RunAsync(args);
 
     private static string ReplyUrlFor(string ts) =>
         $"https://storefeeder.slack.com/archives/C0123ABCD/p{ts.Replace(".", "")}?thread_ts={FakeGetToken.ThreadTs}&cid=C0123ABCD";
@@ -246,7 +279,7 @@ public sealed class RunTests : IDisposable
         {
             ["channel"] = FakeGetToken.Channel,
             ["thread_ts"] = FakeGetToken.ThreadTs,
-            ["text"] = "Looks *good*, merging.\n\n" + Signature.Line,
+            ["text"] = "Looks *good*, merging.\n\n" + SignedAs,
         });
         write.Agent.Should().Be(UpsertSlackReplyPlugin.DefaultAgentName);
         _getToken.Calls.Select(call => call.Method).Should().Equal("auth.test", "conversations.replies", "conversations.replies");
@@ -274,7 +307,7 @@ public sealed class RunTests : IDisposable
         code.Should().Be(UpsertSlackReplyPlugin.ExitConfirmed);
         _getToken.Calls.Should().BeEmpty();
         _getToken.Writes.Should().BeEmpty();
-        _out.ToString().Should().Contain("Looks *good*.\n\n" + Signature.Line).And.Contain("C0123ABCD").And.Contain(FakeGetToken.ThreadTs);
+        _out.ToString().Should().Contain("Looks *good*.\n\n" + SignedAs).And.Contain("C0123ABCD").And.Contain(FakeGetToken.ThreadTs);
     }
 
     [Fact]
@@ -298,6 +331,36 @@ public sealed class RunTests : IDisposable
         { "not a permalink", ["url=https://storefeeder.slack.com/archives/C0123ABCD", "body={body}", "--grant=g"] },
         { "empty agent", [$"url={MessageUrl}", "body={body}", "--grant=g", "agent="] },
     };
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("model=", false)]
+    [InlineData("model=   ", false)]
+    [InlineData("model=claude\u2014opus", false)]
+    [InlineData("model=123456789012345678901", false)]
+    [InlineData(null, true)]
+    [InlineData("model=claude\u2014opus", true)]
+    public async Task A_missing_or_invalid_model_is_refused_with_no_slack_call(string? modelArg, bool dryRun)
+    {
+        var args = new List<string> { $"url={MessageUrl}", $"body={Body("Fine.")}", $"--grant={Grant}" };
+        if (modelArg is not null)
+        {
+            args.Add(modelArg);
+        }
+
+        if (dryRun)
+        {
+            args.Add("--dry-run");
+        }
+
+        var code = await RunWithoutDefaultModel(args.ToArray());
+
+        code.Should().Be(UpsertSlackReplyPlugin.ExitNothingSent);
+        _getToken.Calls.Should().BeEmpty();
+        _getToken.Writes.Should().BeEmpty();
+        _err.ToString().Should().Contain("model=");
+        _out.ToString().Should().BeEmpty();
+    }
 
     [Theory]
     [MemberData(nameof(RefusedArguments))]
@@ -429,7 +492,7 @@ public sealed class RunTests : IDisposable
         {
             ["channel"] = FakeGetToken.Channel,
             ["ts"] = ownTs,
-            ["text"] = "New text.\n\n" + Signature.Line,
+            ["text"] = "New text.\n\n" + SignedAs,
         });
         _out.ToString().Should().Contain("Done: replaced");
     }
@@ -462,7 +525,7 @@ public sealed class RunTests : IDisposable
     public async Task Update_with_the_same_text_writes_nothing()
     {
         const string ownTs = "1789642150.000001";
-        _getToken.Messages.Add(new SlackMessageFixture(ownTs, FakeGetToken.ThreadTs, FakeGetToken.Gavin, "Same.\n\n" + Signature.Line));
+        _getToken.Messages.Add(new SlackMessageFixture(ownTs, FakeGetToken.ThreadTs, FakeGetToken.Gavin, "Same.\n\n" + SignedAs));
 
         var code = await Run($"url={ReplyUrlFor(ownTs)}", $"body={Body("Same.")}", $"--grant={Grant}", "--update");
 

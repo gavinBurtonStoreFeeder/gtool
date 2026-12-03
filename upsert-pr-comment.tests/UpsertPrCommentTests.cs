@@ -45,9 +45,14 @@ public sealed class TempFiles : IDisposable
 
 public class UpsertPrCommentPluginTests
 {
-    private static string[] Args(string body, string? commentId = null)
+    private const string Model = "claude-opus-5-5";
+
+    private static string[] Args(string body, string? commentId = null, string? model = Model)
     {
         var args = new List<string> { "repo=sfclassic", "pr=9115", $"body={body}" };
+
+        if (model is not null)
+            args.Add($"model={model}");
 
         if (commentId is not null)
             args.Add($"comment-id={commentId}");
@@ -110,7 +115,7 @@ public class UpsertPrCommentPluginTests
 
         await plugin.RunAsync(Args(files.Write("the answer"), commentId));
 
-        BodyOf(gh.Calls[0]).Should().Be("the answer\n\n- Gavin, via Claude Code\n");
+        BodyOf(gh.Calls[0]).Should().Be("the answer\n\n- Gavin, via claude-opus-5-5\n");
     }
 
     [Fact]
@@ -120,11 +125,40 @@ public class UpsertPrCommentPluginTests
         var gh = new FakeGitHub();
         var plugin = new UpsertPrCommentPlugin(gh);
 
-        await plugin.RunAsync(Args(files.Write("the answer\n\n- Gavin, via Claude Code\n")));
+        await plugin.RunAsync(Args(files.Write("the answer\n\n- Gavin, via claude-opus-5-5\n")));
 
-        var body = BodyOf(gh.Calls[0]);
-        var first = body.IndexOf("via Claude Code", StringComparison.Ordinal);
-        body.IndexOf("via Claude Code", first + 1, StringComparison.Ordinal).Should().Be(-1);
+        BodyOf(gh.Calls[0]).Should().Be("the answer\n\n- Gavin, via claude-opus-5-5\n");
+    }
+
+    [Fact]
+    public async Task A_body_signed_with_another_model_is_posted_as_written()
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new UpsertPrCommentPlugin(gh);
+
+        var exit = await plugin.RunAsync(Args(files.Write("the answer\n\n- Gavin, via gpt-6\n")));
+
+        exit.Should().Be(0);
+        BodyOf(gh.Calls[0]).Should().Be("the answer\n\n- Gavin, via gpt-6\n");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("claude\u2014opus")]
+    [InlineData("123456789012345678901")]
+    public async Task A_missing_or_invalid_model_posts_nothing(string? model)
+    {
+        using var files = new TempFiles();
+        var gh = new FakeGitHub();
+        var plugin = new UpsertPrCommentPlugin(gh);
+
+        var exit = await plugin.RunAsync(Args(files.Write("the answer"), model: model));
+
+        exit.Should().Be(1);
+        gh.Calls.Should().BeEmpty();
     }
 
     [Fact]
@@ -159,7 +193,7 @@ public class UpsertPrCommentPluginTests
         var gh = new FakeGitHub();
         var plugin = new UpsertPrCommentPlugin(gh);
 
-        var exit = await plugin.RunAsync(["repo=sfclassic", $"body={files.Write("the answer")}"]);
+        var exit = await plugin.RunAsync(["repo=sfclassic", $"body={files.Write("the answer")}", $"model={Model}"]);
 
         exit.Should().Be(1);
         gh.Calls.Should().BeEmpty();
@@ -173,7 +207,7 @@ public class UpsertPrCommentPluginTests
         var plugin = new UpsertPrCommentPlugin(gh);
 
         var exit = await plugin.RunAsync(
-            ["repo=sfclassic", "pr=latest", $"body={files.Write("the answer")}"]);
+            ["repo=sfclassic", "pr=latest", $"body={files.Write("the answer")}", $"model={Model}"]);
 
         exit.Should().Be(1);
         gh.Calls.Should().BeEmpty();
@@ -190,6 +224,12 @@ public class UpsertPrCommentPluginTests
 
         exit.Should().Be(1);
         gh.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void The_help_documents_model()
+    {
+        new UpsertPrCommentPlugin(new FakeGitHub()).HelpText.Should().Contain("model=<model>");
     }
 
     [Fact]
