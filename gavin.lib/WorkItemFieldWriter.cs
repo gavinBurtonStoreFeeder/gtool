@@ -144,10 +144,19 @@ public static class WorkItemFieldWriter
         return new JsonObject { ["op"] = "replace", ["path"] = path, ["value"] = tags.StoredValue };
     }
 
-    public static bool AlreadyHolds(JsonObject fields, FieldValue item) =>
-        fields.TryGetPropertyValue(StoredAs(item.Field.RefName), out var value)
-        && value?.GetValueKind() == JsonValueKind.String
-        && value.GetValue<string>() == item.Value;
+    public static bool AlreadyHolds(JsonObject fields, FieldValue item)
+    {
+        if (!fields.TryGetPropertyValue(StoredAs(item.Field.RefName), out var value) || value is null)
+            return false;
+
+        return value.GetValueKind() switch
+        {
+            JsonValueKind.String => value.GetValue<string>() == item.Value,
+            JsonValueKind.True => item.Value.Equals("true", StringComparison.OrdinalIgnoreCase),
+            JsonValueKind.False => item.Value.Equals("false", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
 
     public static string CurrentTags(JsonObject fields) =>
         fields.TryGetPropertyValue(WorkItemTags.RefName, out var value) && value?.GetValueKind() == JsonValueKind.String

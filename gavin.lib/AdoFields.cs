@@ -99,6 +99,19 @@ public static class AdoFields
             "Custom.Dpiadecisionsummary",
             "Dpia decision summary");
 
+        public static readonly AdoField RequiresLiveTesting = new(
+            "requires-live-testing",
+            "Custom.Requireslivetesting",
+            "Requires live testing",
+            ExpectedFormat: ExpectedFormat.PlainText,
+            AllowedValues: ["true", "false"]);
+
+        public static readonly AdoField LiveTestingNote = new(
+            "live-testing-note",
+            "Custom.LiveTestingNote",
+            "Live Testing Note",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly IReadOnlyList<AdoField> All =
         [
             Title,
@@ -112,6 +125,8 @@ public static class AdoFields
             PiiAffected,
             DpiaRequired,
             DpiaDecisionSummary,
+            RequiresLiveTesting,
+            LiveTestingNote,
         ];
     }
 
@@ -183,6 +198,19 @@ public static class AdoFields
                 "Test Env - Not on LIVE",
             ]);
 
+        public static readonly AdoField RequiresLiveTesting = new(
+            "requires-live-testing",
+            "Custom.Requireslivetesting",
+            "Requires live testing",
+            ExpectedFormat: ExpectedFormat.PlainText,
+            AllowedValues: ["true", "false"]);
+
+        public static readonly AdoField LiveTestingNote = new(
+            "live-testing-note",
+            "Custom.LiveTestingNote",
+            "Live Testing Note",
+            ExpectedFormat: ExpectedFormat.PlainText);
+
         public static readonly IReadOnlyList<AdoField> All =
         [
             Title,
@@ -194,6 +222,8 @@ public static class AdoFields
             AcceptanceCriteria,
             TestingCriteria,
             DiscoveryAndLiveStatus,
+            RequiresLiveTesting,
+            LiveTestingNote,
         ];
     }
 
