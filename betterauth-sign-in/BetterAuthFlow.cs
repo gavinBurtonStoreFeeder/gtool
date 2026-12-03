@@ -82,9 +82,13 @@ public sealed class BetterAuthFlow
         {
             return new SignInOutcome.Refused(step, "unreachable", exception.Message);
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException exception) when (exception.InnerException is TimeoutException timeout)
         {
-            return new SignInOutcome.Refused(step, "timeout", "The identity provider did not answer in time.");
+            return new SignInOutcome.Refused(step, "timeout", $"The identity provider did not answer within {_http.Timeout.TotalSeconds:0} seconds: {timeout.Message}");
+        }
+        catch (TaskCanceledException exception)
+        {
+            return new SignInOutcome.Refused(step, "cancelled", $"The request was cancelled: {exception.Message}");
         }
     }
 

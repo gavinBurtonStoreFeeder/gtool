@@ -127,17 +127,25 @@ public class PkceAndRedirectTests
     {
         var payload = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"sub\":\"u1\",\"aud\":\"api\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-        var claims = JwtClaims.ReadPayload($"header.{payload}.signature-never-printed");
+        var claims = JwtClaims.ReadPayload($"header.{payload}.signature-never-printed").Should().BeOfType<ClaimsRead.Decoded>().Subject.Json;
 
         claims.Should().Contain("\"sub\": \"u1\"").And.Contain("\"aud\": \"api\"").And.NotContain("signature");
     }
 
-    [Theory]
-    [InlineData("opaque-token")]
-    [InlineData("a.!!!.c")]
-    public void NoClaimsFromATokenThatIsNotAJwt(string token)
+    [Fact]
+    public void NoClaimsFromATokenThatIsNotAJwt()
     {
-        JwtClaims.ReadPayload(token).Should().BeNull();
+        JwtClaims.ReadPayload("opaque-token").Should().BeOfType<ClaimsRead.NotDecoded>().Which.Reason.Should().Contain("not a JWT");
+    }
+
+    [Theory]
+    [InlineData("a.!!!.c")]
+    [InlineData("a.bm90LWpzb24.c")]
+    public void AnUndecodablePayloadIsReportedWithItsCause(string token)
+    {
+        var reason = JwtClaims.ReadPayload(token).Should().BeOfType<ClaimsRead.NotDecoded>().Which.Reason;
+
+        reason.Should().Contain("cannot be decoded:").And.NotContain("not a JWT");
     }
 
     [Fact]
@@ -159,6 +167,14 @@ public class PkceAndRedirectTests
     public void UnusableSecretFilesAreReportedAsUnreadable(string content)
     {
         ClientSecretRead.Parse(content).Should().BeOfType<ClientSecretRead.Unreadable>();
+    }
+
+    [Fact]
+    public void InvalidJsonSecretFileReportsWhereItBroke()
+    {
+        var reason = ClientSecretRead.Parse("{\"secret\":\"s\",}").Should().BeOfType<ClientSecretRead.Unreadable>().Which.Reason;
+
+        reason.Should().Contain("not valid JSON:").And.Contain("Position");
     }
 
     [Fact]

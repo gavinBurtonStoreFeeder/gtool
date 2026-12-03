@@ -100,8 +100,9 @@ public static class RedirectReader
             document.Dispose();
             return null;
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
+            Console.Error.WriteLine($"Warning: the identity provider's response is not valid JSON, so it is read as empty: {exception.Message}");
             return null;
         }
     }

@@ -13,6 +13,29 @@ public class BetterAuthFlowTests
     private static SignInOutcome.Refused Refused(SignInOutcome outcome) => outcome.Should().BeOfType<SignInOutcome.Refused>().Subject;
 
     [Fact]
+    public async Task ATimeoutIsRefusedAsATimeoutWithItsCause()
+    {
+        var provider = new FakeIdentityProvider().On("/sign-in/email", _ => throw new TaskCanceledException("gave up", new TimeoutException("slow provider")));
+
+        var refused = Refused(await Run(provider));
+
+        refused.Step.Should().Be(BetterAuthFlow.SIGN_IN_STEP);
+        refused.Error.Should().Be("timeout");
+        refused.Description.Should().Contain("slow provider");
+    }
+
+    [Fact]
+    public async Task ACancellationIsNotReportedAsATimeout()
+    {
+        var provider = new FakeIdentityProvider().On("/sign-in/email", _ => throw new TaskCanceledException("stopped by caller"));
+
+        var refused = Refused(await Run(provider));
+
+        refused.Error.Should().Be("cancelled");
+        refused.Description.Should().Contain("stopped by caller");
+    }
+
+    [Fact]
     public async Task ConsentIsSkippedWhenAuthoriseGoesStraightToTheRedirect()
     {
         var provider = new FakeIdentityProvider().WithSignIn().WithAuthoriseRedirectingToCode(asLocationHeader: false).WithTokenIssued("jwt-1");

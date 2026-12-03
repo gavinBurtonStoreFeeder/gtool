@@ -76,6 +76,28 @@ public sealed class BetterAuthSignInPluginTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUnparseableProviderBodyIsReportedOnStderr()
+    {
+        var provider = new FakeIdentityProvider().WithSignIn().WithAuthoriseRedirectingToCode(false)
+            .On("/oauth2/token", _ => FakeIdentityProvider.Json(HttpStatusCode.OK, "<html>bad gateway</html>"));
+
+        await Plugin(provider).RunAsync(Args(Write("secret.txt", "s"), "user=kaaj-multi-admin"));
+
+        _error.ToString().Should().Contain("Warning: the identity provider's response is not valid JSON");
+    }
+
+    [Fact]
+    public async Task UndecodableClaimsAreReportedWithTheCause()
+    {
+        var provider = new FakeIdentityProvider().WithSignIn().WithAuthoriseRedirectingToCode(false).WithTokenIssued("h.!!!.sig");
+
+        var exit = await Plugin(provider).RunAsync(Args(Write("secret.txt", "s"), "user=kaaj-multi-admin", "--claims"));
+
+        exit.Should().Be(0);
+        _error.ToString().Should().Contain("Warning: The access token has three parts but its payload cannot be decoded:");
+    }
+
+    [Fact]
     public async Task JsonSecretFileSuppliesTheSecretAndClientId()
     {
         var provider = new FakeIdentityProvider().WithSignIn().WithAuthoriseRedirectingToCode(false).WithTokenIssued("jwt");

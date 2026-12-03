@@ -145,7 +145,17 @@ public sealed class BetterAuthSignInPlugin : IGavinPlugin
         Console.WriteLine($"Token written to {arguments.OutFile}");
 
         if (arguments.PrintClaims)
-            Console.WriteLine(JwtClaims.ReadPayload(token) ?? "The access token is not a JWT, so there are no claims to print.");
+        {
+            switch (JwtClaims.ReadPayload(token))
+            {
+                case ClaimsRead.Decoded decoded:
+                    Console.WriteLine(decoded.Json);
+                    break;
+                case ClaimsRead.NotDecoded notDecoded:
+                    Console.Error.WriteLine($"Warning: {notDecoded.Reason}");
+                    break;
+            }
+        }
 
         return EXIT_SIGNED_IN;
     }

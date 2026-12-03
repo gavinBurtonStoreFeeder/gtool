@@ -132,30 +132,37 @@ public abstract record ClientSecretRead
                 ? new Unreadable("The client secret file is JSON but has no 'secret' property.")
                 : new Read(Find("clientId", "client_id"), secret);
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-            return new Unreadable("The client secret file starts with '{' but is not valid JSON.");
+            return new Unreadable($"The client secret file starts with '{{' but is not valid JSON: {exception.Message}");
         }
     }
 }
 
+public abstract record ClaimsRead
+{
+    public sealed record Decoded(string Json) : ClaimsRead;
+
+    public sealed record NotDecoded(string Reason) : ClaimsRead;
+}
+
 public static class JwtClaims
 {
-    public static string? ReadPayload(string token)
+    public static ClaimsRead ReadPayload(string token)
     {
         var parts = token.Split('.');
         if (parts.Length != 3)
-            return null;
+            return new ClaimsRead.NotDecoded("The access token is not a JWT, so there are no claims to print.");
         try
         {
             var padded = parts[1].Replace('-', '+').Replace('_', '/');
             padded = padded.PadRight(padded.Length + (4 - padded.Length % 4) % 4, '=');
             using var document = JsonDocument.Parse(Convert.FromBase64String(padded));
-            return JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions { WriteIndented = true });
+            return new ClaimsRead.Decoded(JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception exception) when (exception is FormatException or JsonException)
         {
-            return null;
+            return new ClaimsRead.NotDecoded($"The access token has three parts but its payload cannot be decoded: {exception.Message}");
         }
     }
 }
