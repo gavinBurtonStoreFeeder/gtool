@@ -1,3 +1,4 @@
+using Gavin.Lib.Slack;
 using Gavin.Sdk;
 
 namespace Gavin.Plugins.UpsertSlackReply;
@@ -178,27 +179,7 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
         return new SlackReplyArgumentParse(new SlackReplyArguments(url, bodyPath, model.Model!, agentName, grant, update, dryRun), "");
     }
 
-    public static SignedBody BuildText(string markdown, ModelName model)
-    {
-        var lines = SlackMrkdwn.FromMarkdown(markdown).Split('\n').ToList();
-        var last = lines.FindLastIndex(line => line.Trim().Length > 0);
-
-        if (last >= 0)
-        {
-            var trimmed = lines[last].Trim();
-            var unbulleted = trimmed.StartsWith(SlackMrkdwn.Bullet, StringComparison.Ordinal)
-                ? trimmed[SlackMrkdwn.Bullet.Length..].Trim()
-                : "";
-
-            if (Signature.IsSignatureLine(unbulleted))
-            {
-                lines[last] = "- " + unbulleted;
-            }
-        }
-
-        var signed = Signature.Apply(string.Join("\n", lines), model);
-        return signed with { Text = signed.Text.TrimEnd() };
-    }
+    public static SignedBody BuildText(string markdown, ModelName model) => SlackSignedText.FromMarkdown(markdown, model);
 
     public async Task<int> RunAsync(string[] args)
     {
@@ -376,8 +357,7 @@ public sealed class UpsertSlackReplyPlugin : IGavinPlugin
         return ExitConfirmed;
     }
 
-    private static bool SameText(string stored, string sent) =>
-        stored.Replace("\r\n", "\n").TrimEnd() == sent.Replace("\r\n", "\n").TrimEnd();
+    private static bool SameText(string stored, string sent) => SlackSignedText.SameText(stored, sent);
 
     private int Refuse(string message)
     {

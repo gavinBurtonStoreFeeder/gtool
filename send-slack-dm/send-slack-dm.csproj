@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishDir>$(MSBuildThisFileDirectory)..\Publish\plugins\send-slack-dm\</PublishDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\gavin.sdk\gavin.sdk.csproj" />
+    <ProjectReference Include="..\gavin.lib\gavin.lib.csproj" />
+  </ItemGroup>
+
+</Project>

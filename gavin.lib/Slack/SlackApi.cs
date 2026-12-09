@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Gavin.Plugins.UpsertSlackReply;
+namespace Gavin.Lib.Slack;
 
 public sealed record SlackMessage(string Ts, string? ThreadTs, string? User, string Text);
 
@@ -15,13 +15,114 @@ public sealed record SlackLookup<T>(T? Value, string Error) where T : class
 
 public sealed record SlackWritten(string Channel, string Ts);
 
+public sealed record SlackUser(string Id, string Handle, string RealName, bool IsDeleted, bool IsBot)
+{
+    public string Described => $"{RealName} (@{Handle}, {Id})";
+}
+
 public sealed class SlackApi(IGetTokenRunner getToken)
 {
     public const int ReadBackLimit = 200;
 
+    public const int DirectMessagePageSize = 1000;
+
+    public const int DirectMessagePageLimit = 20;
+
     public const string PostMethod = "chat.postMessage";
 
     public const string UpdateMethod = "chat.update";
+
+    public async Task<SlackLookup<SlackUser>> UserAsync(string grant, string userId)
+    {
+        var payload = await CallAsync(grant, "users.info", [new("user", userId)]);
+
+        if (!payload.IsFound)
+        {
+            return SlackLookup<SlackUser>.Failed(payload.Error);
+        }
+
+        using var document = payload.Value!;
+
+        if (!document.RootElement.TryGetProperty("user", out var user) || Text(user, "id") != userId)
+        {
+            return SlackLookup<SlackUser>.Failed($"users.info answered without user {userId}.");
+        }
+
+        var handle = Text(user, "name") ?? userId;
+        var realName = Text(user, "real_name") is { Length: > 0 } real ? real : handle;
+
+        return SlackLookup<SlackUser>.Found(new SlackUser(userId, handle, realName, Flag(user, "deleted"), Flag(user, "is_bot")));
+    }
+
+    public async Task<SlackLookup<string>> DirectMessageChannelAsync(string grant, string userId)
+    {
+        var cursor = "";
+
+        for (var page = 0; page < DirectMessagePageLimit; page++)
+        {
+            List<KeyValuePair<string, string>> parameters =
+            [
+                new("types", "im"),
+                new("exclude_archived", "true"),
+                new("limit", DirectMessagePageSize.ToString()),
+            ];
+
+            if (cursor.Length > 0)
+            {
+                parameters.Add(new("cursor", cursor));
+            }
+
+            var payload = await CallAsync(grant, "conversations.list", parameters);
+
+            if (!payload.IsFound)
+            {
+                return SlackLookup<string>.Failed(payload.Error);
+            }
+
+            using var document = payload.Value!;
+            var root = document.RootElement;
+
+            if (!root.TryGetProperty("channels", out var channels) || channels.ValueKind != JsonValueKind.Array)
+            {
+                return SlackLookup<string>.Failed("conversations.list answered without a channels list.");
+            }
+
+            foreach (var channel in channels.EnumerateArray())
+            {
+                if (Text(channel, "user") == userId && Text(channel, "id") is { Length: > 0 } id)
+                {
+                    return SlackLookup<string>.Found(id);
+                }
+            }
+
+            cursor = root.TryGetProperty("response_metadata", out var metadata) && Text(metadata, "next_cursor") is { Length: > 0 } next
+                ? next
+                : "";
+
+            if (cursor.Length == 0)
+            {
+                return SlackLookup<string>.Failed($"You have no direct message open with {userId}. Opening one needs conversations.open, which the get-token slack adapter does not allow, so start the conversation in Slack first.");
+            }
+        }
+
+        return SlackLookup<string>.Failed($"Read {DirectMessagePageLimit} pages of direct messages without finding one with {userId}.");
+    }
+
+    public async Task<SlackLookup<string>> PermalinkAsync(string grant, string channel, string ts)
+    {
+        var payload = await CallAsync(grant, "chat.getPermalink", [new("channel", channel), new("message_ts", ts)]);
+
+        if (!payload.IsFound)
+        {
+            return SlackLookup<string>.Failed(payload.Error);
+        }
+
+        using var document = payload.Value!;
+
+        return Text(document.RootElement, "permalink") is { Length: > 0 } permalink
+            ? SlackLookup<string>.Found(permalink)
+            : SlackLookup<string>.Failed("chat.getPermalink answered without a permalink.");
+    }
 
     public async Task<SlackLookup<string>> OwnUserIdAsync(string grant)
     {
@@ -142,6 +243,9 @@ public sealed class SlackApi(IGetTokenRunner getToken)
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private static bool Flag(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static string Detail(GetTokenResult result) =>
         (result.Stderr.Trim().Length > 0 ? result.Stderr : result.Stdout).Trim();
