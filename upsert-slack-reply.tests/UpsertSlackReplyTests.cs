@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
+using Gavin.Lib.Slack;
 using Gavin.Sdk;
 using Xunit;
 

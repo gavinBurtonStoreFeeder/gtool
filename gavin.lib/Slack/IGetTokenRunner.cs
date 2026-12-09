@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Gavin.Plugins.UpsertSlackReply;
+namespace Gavin.Lib.Slack;
 
 public sealed record GetTokenResult(int ExitCode, string Stdout, string Stderr)
 {

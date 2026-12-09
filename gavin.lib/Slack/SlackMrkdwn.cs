@@ -4,7 +4,7 @@ using Markdig.Extensions.EmphasisExtras;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
-namespace Gavin.Plugins.UpsertSlackReply;
+namespace Gavin.Lib.Slack;
 
 public static class SlackMrkdwn
 {
