@@ -1,6 +1,9 @@
 namespace Gavin.Credentials;
 
-public sealed record ConsentRequest(CredentialService Service, string UserName, string KeyHash, Requester Requester);
+public sealed record ConsentRequest(CredentialService Service, IReadOnlyList<string> UserNames, string KeyHash, Requester Requester)
+{
+    public string UserNamesListed => string.Join(", ", UserNames);
+}
 
 public sealed record UsersRequest(CredentialService Service, string UserName, string RequesterName)
 {
@@ -50,32 +53,52 @@ public sealed class TokenConsent(CredentialStore store, ICredentialDialogs dialo
 
     public Requester CurrentRequester() => detectRequester();
 
-    public ConsentResult Ensure(CredentialService service, string userName, string presentedGrantKey)
+    public ConsentResult Ensure(CredentialService service, string userName, string presentedGrantKey) =>
+        Ensure(service, [userName], presentedGrantKey);
+
+    public ConsentResult Ensure(CredentialService service, IReadOnlyList<string> userNames, string presentedGrantKey)
     {
         var presented = presentedGrantKey.Trim();
 
-        if (presented.Length > 0 && store.ActiveGrant(service, userName, presented, utcNow()) is { } existing)
-            return new ConsentResult(ConsentOutcome.AlreadyGranted, presented, existing.ExpiresUtc);
+        if (presented.Length > 0 && EarliestExpiry(service, userNames, presented) is { } existingExpiry)
+            return new ConsentResult(ConsentOutcome.AlreadyGranted, presented, existingExpiry);
 
         if (!dialogs.CanShowWindows)
             return new ConsentResult(ConsentOutcome.WindowUnavailable, "", DateTime.MinValue);
 
         var newKey = GrantKeys.New();
-        dialogs.AskConsent(new ConsentRequest(service, userName, GrantKeys.Hash(newKey), detectRequester()), store);
+        dialogs.AskConsent(new ConsentRequest(service, userNames, GrantKeys.Hash(newKey), detectRequester()), store);
 
-        return store.ActiveGrant(service, userName, newKey, utcNow()) is { } granted
-            ? new ConsentResult(ConsentOutcome.Granted, newKey, granted.ExpiresUtc)
+        return EarliestExpiry(service, userNames, newKey) is { } grantedExpiry
+            ? new ConsentResult(ConsentOutcome.Granted, newKey, grantedExpiry)
             : new ConsentResult(ConsentOutcome.Denied, "", DateTime.MinValue);
     }
 
-    public static string Explain(ConsentResult result, CredentialService service, string userName) => result.Outcome switch
+    public static string Explain(ConsentResult result, CredentialService service, string userName) =>
+        Explain(result, service, [userName]);
+
+    public static string Explain(ConsentResult result, CredentialService service, IReadOnlyList<string> userNames)
     {
-        ConsentOutcome.Denied => $"Signing in as '{userName}' to {service.DisplayName()} was not approved.",
-        ConsentOutcome.WindowUnavailable =>
-            $"Signing in as '{userName}' to {service.DisplayName()} needs approval in a window, and none can be shown here (no interactive desktop, or CI or TF_BUILD is set). "
-            + $"Approve it once on the desktop with 'gavin {service.CommandName()} user={userName}', then pass the grant key it prints as grant=<key> while it is live.",
-        ConsentOutcome.AlreadyGranted => $"Grant for '{userName}' is live until {result.ExpiresUtc.ToLocalTime():yyyy-MM-dd HH:mm}.",
-        _ => $"Grant: {result.GrantKey} for '{userName}' on {service.DisplayName()}, valid until {result.ExpiresUtc.ToLocalTime():yyyy-MM-dd HH:mm}. "
-            + $"Pass grant={result.GrantKey} to sign in as '{userName}' again without asking.",
-    };
+        var quoted = string.Join(", ", userNames.Select(name => $"'{name}'"));
+        var forWhom = $"for {quoted}";
+
+        return result.Outcome switch
+        {
+            ConsentOutcome.Denied => $"Signing in as {quoted} to {service.DisplayName()} was not approved.",
+            ConsentOutcome.WindowUnavailable =>
+                $"Signing in as {quoted} to {service.DisplayName()} needs approval in a window, and none can be shown here (no interactive desktop, or CI or TF_BUILD is set). "
+                + $"Approve it once on the desktop with 'gavin {service.CommandName()} user={string.Join(",", userNames)}', then pass the grant key it prints as grant=<key> while it is live.",
+            ConsentOutcome.AlreadyGranted => $"Grant {forWhom} is live until {result.ExpiresUtc.ToLocalTime():yyyy-MM-dd HH:mm}.",
+            _ => $"Grant: {result.GrantKey} {forWhom} on {service.DisplayName()}, valid until {result.ExpiresUtc.ToLocalTime():yyyy-MM-dd HH:mm}. "
+                + $"Pass grant={result.GrantKey} to sign in as {quoted} again without asking.",
+        };
+    }
+
+    private DateTime? EarliestExpiry(CredentialService service, IReadOnlyList<string> userNames, string grantKey)
+    {
+        var now = utcNow();
+        var grants = userNames.Select(name => store.ActiveGrant(service, name, grantKey, now)).ToList();
+
+        return grants.All(grant => grant is not null) ? grants.Min(grant => grant!.ExpiresUtc) : null;
+    }
 }

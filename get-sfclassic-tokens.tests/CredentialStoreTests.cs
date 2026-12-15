@@ -139,6 +139,47 @@ public sealed class CredentialStoreTests : IDisposable
     }
 
     [Fact]
+    public void OneKeyCanBeStoredForSeveralUsersOfTheSameService()
+    {
+        var key = GrantKeys.New();
+        var now = DateTime.UtcNow;
+        _store.Grant(CredentialService.Service, "alice", GrantKeys.Hash(key), now.AddHours(1));
+        _store.Grant(CredentialService.Service, "bob", GrantKeys.Hash(key), now.AddHours(1));
+
+        _store.ActiveGrant(CredentialService.Service, "alice", key, now).Should().NotBeNull();
+        _store.ActiveGrant(CredentialService.Service, "bob", key, now).Should().NotBeNull();
+        _store.ActiveGrant(CredentialService.Service, "carol", key, now).Should().BeNull();
+        _store.ActiveGrant(CredentialService.Rest, "alice", key, now).Should().BeNull();
+    }
+
+    [Fact]
+    public void ADatabaseKeyedOnTheHashAloneIsMigratedAndKeepsItsGrants()
+    {
+        var key = GrantKeys.New();
+        var expires = DateTime.UtcNow.AddHours(1);
+        Directory.CreateDirectory(_folder);
+
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_store.DatabasePath};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE UserGrants (KeyHash TEXT NOT NULL PRIMARY KEY, Service TEXT NOT NULL, UserName TEXT NOT NULL COLLATE NOCASE, ExpiresUtc TEXT NOT NULL);
+                INSERT INTO UserGrants VALUES ($hash, $service, 'alice', $expires);
+                """;
+            command.Parameters.AddWithValue("$hash", GrantKeys.Hash(key));
+            command.Parameters.AddWithValue("$service", CredentialService.Service.Key());
+            command.Parameters.AddWithValue("$expires", expires.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+
+        _store.Grant(CredentialService.Service, "bob", GrantKeys.Hash(key), expires);
+
+        _store.ActiveGrant(CredentialService.Service, "alice", key, DateTime.UtcNow).Should().NotBeNull();
+        _store.ActiveGrant(CredentialService.Service, "bob", key, DateTime.UtcNow).Should().NotBeNull();
+    }
+
+    [Fact]
     public void AGrantStopsWorkingAtItsExpiry()
     {
         var key = GrantKeys.New();

@@ -21,11 +21,25 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
             InternalUserAccountGuid TEXT NULL
         );
         CREATE TABLE IF NOT EXISTS UserGrants (
-            KeyHash TEXT NOT NULL PRIMARY KEY,
+            KeyHash TEXT NOT NULL,
             Service TEXT NOT NULL,
             UserName TEXT NOT NULL COLLATE NOCASE,
-            ExpiresUtc TEXT NOT NULL
+            ExpiresUtc TEXT NOT NULL,
+            PRIMARY KEY (KeyHash, Service, UserName)
         );
+        """;
+
+    private const string GrantsKeyedPerUserMigration = """
+        CREATE TABLE UserGrantsKeyedPerUser (
+            KeyHash TEXT NOT NULL,
+            Service TEXT NOT NULL,
+            UserName TEXT NOT NULL COLLATE NOCASE,
+            ExpiresUtc TEXT NOT NULL,
+            PRIMARY KEY (KeyHash, Service, UserName)
+        );
+        INSERT INTO UserGrantsKeyedPerUser (KeyHash, Service, UserName, ExpiresUtc) SELECT KeyHash, Service, UserName, ExpiresUtc FROM UserGrants;
+        DROP TABLE UserGrants;
+        ALTER TABLE UserGrantsKeyedPerUser RENAME TO UserGrants;
         """;
 
     public static string DefaultPath => Path.Combine(
@@ -155,16 +169,27 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
         return grants;
     }
 
-    public void Grant(CredentialService service, string userName, string keyHash, DateTime expiresUtc)
+    public void Grant(CredentialService service, string userName, string keyHash, DateTime expiresUtc) =>
+        Grant(service, [userName], keyHash, expiresUtc);
+
+    public void Grant(CredentialService service, IReadOnlyList<string> userNames, string keyHash, DateTime expiresUtc)
     {
         using var connection = Connect();
-        using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO UserGrants (KeyHash, Service, UserName, ExpiresUtc) VALUES ($hash, $service, $user, $expires)";
-        command.Parameters.AddWithValue("$hash", keyHash);
-        command.Parameters.AddWithValue("$service", service.Key());
-        command.Parameters.AddWithValue("$user", userName);
-        command.Parameters.AddWithValue("$expires", expiresUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-        command.ExecuteNonQuery();
+        using var transaction = connection.BeginTransaction();
+
+        foreach (var userName in userNames)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "INSERT INTO UserGrants (KeyHash, Service, UserName, ExpiresUtc) VALUES ($hash, $service, $user, $expires)";
+            command.Parameters.AddWithValue("$hash", keyHash);
+            command.Parameters.AddWithValue("$service", service.Key());
+            command.Parameters.AddWithValue("$user", userName);
+            command.Parameters.AddWithValue("$expires", expiresUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
     }
 
     public bool Revoke(CredentialService service, string userName)
@@ -200,7 +225,21 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
 
         connection.Open();
         Execute(connection, null, Schema);
+        KeyGrantsPerUser(connection);
         return connection;
+    }
+
+    private static void KeyGrantsPerUser(SqliteConnection connection)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('UserGrants') WHERE pk > 0";
+
+        if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) != 1)
+            return;
+
+        using var transaction = connection.BeginTransaction();
+        Execute(connection, transaction, GrantsKeyedPerUserMigration);
+        transaction.Commit();
     }
 
     private static Dictionary<string, byte[]> ProtectedPasswords(SqliteConnection connection, SqliteTransaction transaction, CredentialService service)

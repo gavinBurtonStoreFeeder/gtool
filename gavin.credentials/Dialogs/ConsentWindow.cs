@@ -51,11 +51,11 @@ public static class ConsentWindow
             var handle = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
             var verified = await WindowsVerification.ConfirmAsync(
                 handle,
-                $"Allow {request.Service.DisplayName()} tokens for {request.UserName} for {duration.TotalHours:0} hour{(duration.TotalHours == 1 ? "" : "s")}");
+                $"Allow {request.Service.DisplayName()} tokens for {request.UserNamesListed} for {duration.TotalHours:0} hour{(duration.TotalHours == 1 ? "" : "s")}");
 
             if (verified)
             {
-                store.Grant(request.Service, request.UserName, request.KeyHash, DateTime.UtcNow.Add(duration));
+                store.Grant(request.Service, request.UserNames, request.KeyHash, DateTime.UtcNow.Add(duration));
                 onGranted();
             }
 
@@ -68,7 +68,7 @@ public static class ConsentWindow
         var heading = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 16 };
         heading.Inlines!.Add(new Run(request.Requester.ProcessName) { FontWeight = FontWeight.SemiBold });
         heading.Inlines.Add(new Run($" wants a {request.Service.DisplayName()} token for "));
-        heading.Inlines.Add(new Run(request.UserName) { FontWeight = FontWeight.SemiBold });
+        heading.Inlines.Add(new Run(request.UserNamesListed) { FontWeight = FontWeight.SemiBold });
 
         var details = new StackPanel { Spacing = 4 };
         details.Children.Add(Detail("Running in", request.Requester.WorkingDirectory));
@@ -80,7 +80,7 @@ public static class ConsentWindow
         page.Children.Add(heading);
         page.Children.Add(WindowParts.Boxed(details));
         page.Children.Add(WindowParts.Explanation(
-            $"Allowing gives this requester a grant key for {request.UserName} on {request.Service.DisplayName()}. Runs that pass it with grant= are not asked again until the time runs out; "
+            $"Allowing gives this requester one grant key for {request.UserNamesListed} on {request.Service.DisplayName()}. Runs that pass it with grant= are not asked again until the time runs out; "
             + "anything without it, including another agent, is asked again."));
         page.Children.Add(status);
         page.Children.Add(new StackPanel

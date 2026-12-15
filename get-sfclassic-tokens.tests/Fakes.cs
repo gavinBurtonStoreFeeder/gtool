@@ -49,12 +49,15 @@ public sealed class FakeDialogs : ICredentialDialogs
 
     public int WindowsOpened => ConsentWindows + UsersWindows;
 
+    public List<ConsentRequest> ConsentRequests { get; } = [];
+
     public void AskConsent(ConsentRequest request, CredentialStore store)
     {
         ConsentWindows++;
+        ConsentRequests.Add(request);
 
         if (ApproveConsent)
-            store.Grant(request.Service, request.UserName, request.KeyHash, DateTime.UtcNow.Add(GrantLength));
+            store.Grant(request.Service, request.UserNames, request.KeyHash, DateTime.UtcNow.Add(GrantLength));
     }
 
     public Task<bool> ConfirmIdentityAsync(string message)
@@ -93,6 +96,13 @@ public sealed class RecordingHandler(HttpStatusCode status = HttpStatusCode.OK, 
 {
     public List<(Uri? Url, Dictionary<string, string> Form)> Requests { get; } = [];
 
+    public Func<Dictionary<string, string>, (HttpStatusCode Status, string Body)>? Respond { get; set; }
+
+    public void TokenPerUsername(string? failFor = null) =>
+        Respond = form => form["username"] == failFor
+            ? (HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+            : (HttpStatusCode.OK, $$"""{"access_token":"tok-{{form["username"].Split('@')[0]}}"}""");
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var text = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
@@ -102,6 +112,13 @@ public sealed class RecordingHandler(HttpStatusCode status = HttpStatusCode.OK, 
             : text.Split('&').Select(pair => pair.Split('=', 2)).ToDictionary(p => Uri.UnescapeDataString(p[0]), p => Uri.UnescapeDataString(p[1].Replace('+', ' ')));
 
         Requests.Add((request.RequestUri, form));
+
+        if (Respond is not null)
+        {
+            var (chosenStatus, chosenBody) = Respond(form);
+            return new HttpResponseMessage(chosenStatus) { Content = new StringContent(chosenBody) };
+        }
+
         return new HttpResponseMessage(status) { Content = new StringContent(body) };
     }
 }
@@ -173,6 +190,18 @@ public sealed class Rig : IDisposable
 
     public RestTokenCommand RestCommand(SettingsLoad<SfClassicRestApiOptions>? settings = null) =>
         new(Store, Dialogs, Consent, Http, settings ?? new SettingsLoad<SfClassicRestApiOptions>.Loaded(RestOptions), "HELP", Output, Error);
+
+    public void AddUser(CredentialService service, string name, string email, string? accountGuid = null)
+    {
+        Store.ReplaceUsers(
+        [
+            .. Store.AllUsers().Select(u => new UserEdit(u.Service, u.Name, u.Email, u.AccountGuid, u.InternalUserAccountGuid, new PasswordChange.Keep(u.Name))),
+            new UserEdit(service, name, email, accountGuid, null, new PasswordChange.Set(name + "-pw")),
+        ]);
+        Protector.Reset();
+    }
+
+    public string PrintedGrantKey() => Error.ToString().Split("grant=")[1].Split(' ')[0];
 
     public void AssertNothingHappened()
     {

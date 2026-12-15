@@ -9,6 +9,8 @@ public abstract class TokenCommandBase(
     TextWriter output,
     TextWriter error)
 {
+    public const string TableHeader = "user\ttoken";
+
     protected CredentialService Service { get; } = service;
 
     protected CredentialStore Store { get; } = store;
@@ -39,23 +41,86 @@ public abstract class TokenCommandBase(
         return 0;
     }
 
-    protected UserLookup FindOrAddUser(SigninGate gate, TokenConsent consent, string? userName, string? email)
+    protected async Task<int> AcquireEachAsync(
+        SigninGate gate,
+        TokenConsent consent,
+        HttpClient http,
+        TokenArguments.Acquire request,
+        string tokenUrl,
+        Func<StoredUser, IReadOnlyList<string>> problemsBeforeApproval,
+        Func<ReleasedPassword, Dictionary<string, string>> form)
     {
-        var lookup = gate.Find(userName, email);
+        var lookup = request.Personas.IsSingle
+            ? FindOrAddUser(gate, consent, request.Personas)
+            : gate.FindAll(request.Personas);
 
-        if (lookup is not UserLookup.Missing missing || userName is null || !Dialogs.CanShowWindows)
-            return lookup;
+        if (lookup is not UsersLookup.Found found)
+            return Fail(((UsersLookup.Missing)lookup).Message);
 
-        var request = new UsersRequest(Service, userName, consent.CurrentRequester().ProcessName);
+        var problems = found.Users.SelectMany(user => problemsBeforeApproval(user.User)).ToList();
+
+        if (problems.Count > 0)
+            return Fail(string.Join(Environment.NewLine, problems));
+
+        var signin = gate.Approve(found.Users, request.GrantKey);
+
+        if (signin is not Signin.Approved approved)
+            return Fail(((Signin.Refused)signin).Message);
+
+        if (approved.Consent.IsNewGrant)
+            Error.WriteLine(TokenConsent.Explain(approved.Consent, Service, found.Users.Select(user => user.User.Name).ToList()));
+
+        var tokens = new List<(string AsRequested, string Token)>();
+
+        foreach (var user in approved.Users)
+        {
+            switch (await TokenEndpoint.PostPasswordGrantAsync(http, tokenUrl, form(user)))
+            {
+                case TokenResult.Issued issued:
+                    tokens.Add((user.Requested.AsRequested, issued.Token));
+                    break;
+                case TokenResult.Failed failed when request.Personas.IsSingle:
+                    return Fail(failed.Message);
+                case TokenResult.Failed failed:
+                    return Fail($"The token request for '{user.Requested.AsRequested}' failed, so no token is written for any user. {failed.Message}");
+                default:
+                    return Fail($"Unrecognised token result for '{user.Requested.AsRequested}'.");
+            }
+        }
+
+        return request.Personas.IsSingle
+            ? await DeliverAsync(tokens[0].Token, request.OutFile)
+            : await DeliverTableAsync(tokens, request.OutFile);
+    }
+
+    private UsersLookup FindOrAddUser(SigninGate gate, TokenConsent consent, Personas personas)
+    {
+        var value = personas.Values[0];
+        var lookup = gate.Find(personas.Field, value);
+
+        if (lookup is UserLookup.Found found)
+            return new UsersLookup.Found([new RequestedUser(value, found.User)]);
+
+        var missing = (UserLookup.Missing)lookup;
+
+        if (personas.Field != PersonaField.UserName || !Dialogs.CanShowWindows)
+            return new UsersLookup.Missing(missing.Message);
+
+        var request = new UsersRequest(Service, value, consent.CurrentRequester().ProcessName);
         Dialogs.Toast("gavin token request", request.ToastMessage);
 
         if (Dialogs.EditUsers(Store, request) != UsersOutcome.SavedAndSend)
-            return new UserLookup.Missing($"No user '{userName}' was added, so nothing was requested. {missing.Message}");
+            return new UsersLookup.Missing($"No user '{value}' was added, so nothing was requested. {missing.Message}");
 
-        return gate.Find(userName, email);
+        return gate.Find(personas.Field, value) switch
+        {
+            UserLookup.Found added => new UsersLookup.Found([new RequestedUser(value, added.User)]),
+            UserLookup.Missing stillMissing => new UsersLookup.Missing(stillMissing.Message),
+            _ => new UsersLookup.Missing($"Unrecognised lookup result for '{value}'."),
+        };
     }
 
-    protected async Task<int> DeliverAsync(string token, string? outFile)
+    private async Task<int> DeliverAsync(string token, string? outFile)
     {
         if (outFile is null)
         {
@@ -68,10 +133,19 @@ public abstract class TokenCommandBase(
         return 0;
     }
 
-    protected void AnnounceNewGrant(ConsentResult consent, string userName)
+    private async Task<int> DeliverTableAsync(IReadOnlyList<(string AsRequested, string Token)> tokens, string? outFile)
     {
-        if (consent.IsNewGrant)
-            Error.WriteLine(TokenConsent.Explain(consent, Service, userName));
+        var table = string.Concat(new[] { TableHeader }.Concat(tokens.Select(row => $"{row.AsRequested}\t{row.Token}")).Select(line => line + "\n"));
+
+        if (outFile is null)
+        {
+            Output.Write(table);
+            return 0;
+        }
+
+        await File.WriteAllTextAsync(outFile, table);
+        Output.WriteLine($"Tokens for {tokens.Count} users written to {outFile}");
+        return 0;
     }
 
     protected void PrintUsers(IReadOnlyList<StoredUser> users)
@@ -87,6 +161,9 @@ public abstract class TokenCommandBase(
 
         foreach (var user in users)
             Output.WriteLine(Describe(user));
+
+        Output.WriteLine();
+        Output.WriteLine($"Several users in one request: gavin {Service.CommandName()} user=<name>,<name> [env=<name>] [--out <file>] prints a TSV with a '{TableHeader.Replace("\t", "<TAB>")}' header row and one row per user, after one approval.");
     }
 
     protected virtual string Describe(StoredUser user) => $"  {user.Name}: {user.Email}";

@@ -9,7 +9,7 @@ public sealed class TokenArgumentsTests
     {
         var parsed = TokenArguments.Parse(["user=alice", "scope=a b", "grant=K1", "--out", "f.txt"], CredentialService.Service);
 
-        parsed.Should().Be(new TokenArguments.Acquire("alice", null, "a b", null, "f.txt", "K1"));
+        parsed.Should().Be(new TokenArguments.Acquire(new Personas(PersonaField.UserName, ["alice"]), "a b", null, "f.txt", "K1"));
     }
 
     [Fact]
@@ -17,7 +17,7 @@ public sealed class TokenArgumentsTests
     {
         var parsed = TokenArguments.Parse(["email=a@b.c", "env=dev", "--grant", "K2"], CredentialService.Rest);
 
-        parsed.Should().Be(new TokenArguments.Acquire(null, "a@b.c", null, "dev", null, "K2"));
+        parsed.Should().Be(new TokenArguments.Acquire(new Personas(PersonaField.Email, ["a@b.c"]), null, "dev", null, "K2"));
     }
 
     [Fact]
@@ -25,7 +25,15 @@ public sealed class TokenArgumentsTests
     {
         var parsed = TokenArguments.Parse(["user=alice", "env=local"], CredentialService.Service);
 
-        parsed.Should().Be(new TokenArguments.Acquire("alice", null, null, "local", null, ""));
+        parsed.Should().Be(new TokenArguments.Acquire(new Personas(PersonaField.UserName, ["alice"]), null, "local", null, ""));
+    }
+
+    [Fact]
+    public void AListIsSplitOnCommasTrimmedAndKeptInOrder()
+    {
+        var parsed = TokenArguments.Parse(["user=bob, alice", "env=dev"], CredentialService.Service);
+
+        parsed.Should().Be(new TokenArguments.Acquire(new Personas(PersonaField.UserName, ["bob", "alice"]), null, "dev", null, ""));
     }
 
     [Theory]
