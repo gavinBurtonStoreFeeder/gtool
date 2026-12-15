@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Layout;
@@ -63,6 +64,12 @@ internal sealed class UserRow : INotifyPropertyChanged
 
 public sealed partial class UsersWindow
 {
+    public const double HeaderMaxHeight = 160;
+    public const double EditorMinHeight = 160;
+    public const double GrantsMaxHeight = 90;
+    public const double WindowMinWidth = 620;
+    public const double WindowMinHeight = 560;
+
     private readonly CredentialStore _store;
     private readonly ObservableCollection<UserRow> _rows = [];
     private readonly HashSet<string> _loadedKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -118,9 +125,10 @@ public sealed partial class UsersWindow
         _list = new ListBox
         {
             ItemsSource = _rows,
-            MinHeight = 180,
             ItemTemplate = new FuncDataTemplate<UserRow>((_, _) => new TextBlock { [!TextBlock.TextProperty] = new Binding(nameof(UserRow.Label)) }),
         };
+        ScrollViewer.SetVerticalScrollBarVisibility(_list, ScrollBarVisibility.Auto);
+        ScrollViewer.SetAllowAutoHide(_list, false);
         _list.SelectionChanged += (_, _) => ShowSelected();
 
         var addButton = new Button { Content = "Add" };
@@ -152,12 +160,12 @@ public sealed partial class UsersWindow
         listColumn.Children.Add(listButtons);
         listColumn.Children.Add(_list);
 
-        var editor = new DockPanel();
+        var editor = new DockPanel { MinHeight = EditorMinHeight, Margin = new Thickness(0, 10, 0, 10) };
         DockPanel.SetDock(listColumn, Dock.Left);
         editor.Children.Add(listColumn);
-        editor.Children.Add(_form);
+        editor.Children.Add(new ScrollViewer { Content = _form });
 
-        var page = WindowParts.Page();
+        var page = new StackPanel { Spacing = 10 };
         page.Children.Add(WindowParts.Heading("Users gavin can request sfclassic tokens for"));
         page.Children.Add(WindowParts.Explanation(
             $"Passwords are encrypted for your Windows account and stored in {store.DisplayPath}, which is created when you first save. "
@@ -175,9 +183,16 @@ public sealed partial class UsersWindow
 
         page.Children.Add(_problems);
         page.Children.Add(_status);
-        page.Children.Add(editor);
-        page.Children.Add(WindowParts.Heading("Live grants"));
-        page.Children.Add(_grants);
+
+        var grantsSection = new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                WindowParts.Heading("Live grants"),
+                new ScrollViewer { MaxHeight = GrantsMaxHeight, Content = _grants },
+            },
+        };
 
         RefreshGrants();
 
@@ -189,6 +204,8 @@ public sealed partial class UsersWindow
             Title = "gavin token users",
             Width = 760,
             Height = 680,
+            MinWidth = WindowMinWidth,
+            MinHeight = WindowMinHeight,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
         };
 
@@ -231,10 +248,17 @@ public sealed partial class UsersWindow
             _list.SelectedItem = row;
         }
 
-        var root = new DockPanel { Margin = new Thickness(14) };
-        DockPanel.SetDock(buttonRow, Dock.Bottom);
+        var header = new ScrollViewer { MaxHeight = HeaderMaxHeight, Content = page };
+
+        var root = new Grid { Margin = new Thickness(14), RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto") };
+        Grid.SetRow(header, 0);
+        Grid.SetRow(editor, 1);
+        Grid.SetRow(grantsSection, 2);
+        Grid.SetRow(buttonRow, 3);
+        root.Children.Add(header);
+        root.Children.Add(editor);
+        root.Children.Add(grantsSection);
         root.Children.Add(buttonRow);
-        root.Children.Add(new ScrollViewer { Content = page });
         _window.Content = root;
     }
 
@@ -249,7 +273,7 @@ public sealed partial class UsersWindow
         return users._saved ? UsersOutcome.Saved : UsersOutcome.Closed;
     }
 
-    public static Window Create(CredentialStore store) => new UsersWindow(store)._window;
+    public static Window Create(CredentialStore store, UsersRequest? request = null) => new UsersWindow(store, request)._window;
 
     private static string Key(CredentialService service, string name) => $"{service.Key()}:{name.Trim()}";
 
