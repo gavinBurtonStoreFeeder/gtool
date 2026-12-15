@@ -155,6 +155,11 @@ public sealed class Rig : IDisposable
         TokenEndpoint = "https://auth.example.com/connect/token",
         ClientId = "sf.web.c",
         Scopes = "sf.web.api sf.user",
+        Environments = new Dictionary<string, string>
+        {
+            ["local"] = "http://localhost:5000/connect/token",
+            ["dev"] = "https://auth.example.com/connect/token",
+        },
     };
 
     public SfClassicRestApiOptions RestOptions { get; } = new()

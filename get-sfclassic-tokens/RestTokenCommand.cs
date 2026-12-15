@@ -26,7 +26,7 @@ public sealed class RestTokenCommand(
                 return 0;
             case TokenArguments.ListUsers:
                 PrintUsers(Store.Users(Service));
-                PrintEndpoints();
+                PrintEndpoints(settings, options => options.ToEndpoints());
                 return 0;
             case TokenArguments.EditUsers:
                 return await EditUsersAsync();
@@ -43,31 +43,12 @@ public sealed class RestTokenCommand(
         return $"  {user.Name}: {user.Email}  account {user.AccountGuid}{internalNote}";
     }
 
-    private void PrintEndpoints()
-    {
-        if (settings is not SettingsLoad<SfClassicRestApiOptions>.Loaded loaded)
-            return;
-
-        Output.WriteLine();
-
-        if (!string.IsNullOrEmpty(loaded.Options.TokenEndpoint))
-            Output.WriteLine($"Default endpoint: {loaded.Options.TokenEndpoint}");
-
-        if (loaded.Options.Environments.Count == 0)
-            return;
-
-        Output.WriteLine("Environments:");
-
-        foreach (var (key, url) in loaded.Options.Environments)
-            Output.WriteLine($"  {key}: {url}");
-    }
-
     private async Task<int> AcquireAsync(TokenArguments.Acquire request)
     {
         if (settings is not SettingsLoad<SfClassicRestApiOptions>.Loaded loaded)
             return Fail(((SettingsLoad<SfClassicRestApiOptions>.Unusable)settings).Message);
 
-        var endpoint = ResolveEndpoint(loaded.Options, request.Environment);
+        var endpoint = loaded.Options.ToEndpoints().Resolve(request.Environment);
 
         if (endpoint is not EndpointChoice.Chosen chosen)
             return Fail(((EndpointChoice.Unknown)endpoint).Message);
@@ -109,32 +90,5 @@ public sealed class RestTokenCommand(
             TokenResult.Failed failed => Fail(failed.Message),
             _ => Fail("Unrecognised token result."),
         };
-    }
-
-    private static EndpointChoice ResolveEndpoint(SfClassicRestApiOptions options, string? environment)
-    {
-        if (environment is null)
-        {
-            return string.IsNullOrEmpty(options.TokenEndpoint)
-                ? new EndpointChoice.Unknown($"No default {SfClassicRestApiOptions.CONFIG_PATH}:TokenEndpoint configured. Pass env=<name> or set one.")
-                : new EndpointChoice.Chosen(options.TokenEndpoint);
-        }
-
-        if (options.Environments.TryGetValue(environment, out var url) && !string.IsNullOrEmpty(url))
-            return new EndpointChoice.Chosen(url);
-
-        var known = options.Environments.Count == 0 ? "(none configured)" : string.Join(", ", options.Environments.Keys);
-        return new EndpointChoice.Unknown($"No environment '{environment}'. Known: {known}");
-    }
-
-    private abstract record EndpointChoice
-    {
-        private EndpointChoice()
-        {
-        }
-
-        public sealed record Chosen(string Url) : EndpointChoice;
-
-        public sealed record Unknown(string Message) : EndpointChoice;
     }
 }

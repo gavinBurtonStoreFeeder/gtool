@@ -26,6 +26,7 @@ public sealed class ServiceTokenCommand(
                 return 0;
             case TokenArguments.ListUsers:
                 PrintUsers(Store.Users(Service));
+                PrintEndpoints(settings, options => options.ToEndpoints());
                 return 0;
             case TokenArguments.EditUsers:
                 return await EditUsersAsync();
@@ -40,6 +41,11 @@ public sealed class ServiceTokenCommand(
     {
         if (settings is not SettingsLoad<SfClassicServiceAdapterOptions>.Loaded loaded)
             return Fail(((SettingsLoad<SfClassicServiceAdapterOptions>.Unusable)settings).Message);
+
+        var endpoint = loaded.Options.ToEndpoints().Resolve(request.Environment);
+
+        if (endpoint is not EndpointChoice.Chosen chosen)
+            return Fail(((EndpointChoice.Unknown)endpoint).Message);
 
         var lookup = FindOrAddUser(_gate, consent, request.User, request.Email);
 
@@ -62,7 +68,7 @@ public sealed class ServiceTokenCommand(
             ["client_id"] = loaded.Options.ClientId,
         };
 
-        return await TokenEndpoint.PostPasswordGrantAsync(http, loaded.Options.TokenEndpoint, form) switch
+        return await TokenEndpoint.PostPasswordGrantAsync(http, chosen.Url, form) switch
         {
             TokenResult.Issued issued => await DeliverAsync(issued.Token, request.OutFile),
             TokenResult.Failed failed => Fail(failed.Message),
