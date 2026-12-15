@@ -2,6 +2,27 @@ using Gavin.Credentials;
 
 namespace Gavin.Plugins.SfClassicTokens;
 
+public enum PersonaField
+{
+    UserName,
+    Email,
+}
+
+public sealed record Personas(PersonaField Field, IReadOnlyList<string> Values)
+{
+    public const char Separator = ',';
+
+    public bool IsSingle => Values.Count == 1;
+
+    public string ArgumentName => ArgumentFor(Field);
+
+    public static string ArgumentFor(PersonaField field) => field == PersonaField.Email ? "email=" : "user=";
+
+    public bool Equals(Personas? other) => other is not null && Field == other.Field && Values.SequenceEqual(other.Values);
+
+    public override int GetHashCode() => HashCode.Combine(Field, Values.Count);
+}
+
 public abstract record TokenArguments
 {
     private TokenArguments()
@@ -14,7 +35,7 @@ public abstract record TokenArguments
 
     public sealed record EditUsers : TokenArguments;
 
-    public sealed record Acquire(string? User, string? Email, string? Scope, string? Environment, string? OutFile, string GrantKey) : TokenArguments;
+    public sealed record Acquire(Personas Personas, string? Scope, string? Environment, string? OutFile, string GrantKey) : TokenArguments;
 
     public sealed record Rejected(string Message) : TokenArguments;
 
@@ -23,7 +44,7 @@ public abstract record TokenArguments
         var command = service.CommandName();
 
         if (args.Length == 0)
-            return new Rejected($"Usage: gavin {command} user=<name> | email=<email> [env=<name>] [grant=<key>] [--out <file>]  |  list  |  users");
+            return new Rejected($"Usage: gavin {command} user=<name>[,<name>...] | email=<email>[,<email>...] [env=<name>] [grant=<key>] [--out <file>]  |  list  |  users");
 
         if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
             return new ShowHelp();
@@ -63,8 +84,42 @@ public abstract record TokenArguments
             return new Rejected("grant= was given with no value. Omit it to be asked in a window, or pass the key printed by an earlier approval.");
 
         if (user is null && email is null)
-            return new Rejected($"Pass user=<name> or email=<email>. Run 'gavin {command} list' to see available users.");
+            return new Rejected($"Pass user=<name> or email=<email>, or a comma-separated list of either. Run 'gavin {command} list' to see available users.");
 
-        return new Acquire(user, email, scope, environment, outFile, grant?.Trim() ?? "");
+        var personas = user is not null ? ParsePersonas(PersonaField.UserName, user) : ParsePersonas(PersonaField.Email, email!);
+
+        return personas switch
+        {
+            PersonasParse.Parsed parsed => new Acquire(parsed.Personas, scope, environment, outFile, grant?.Trim() ?? ""),
+            PersonasParse.Invalid invalid => new Rejected(invalid.Message),
+            _ => new Rejected("Unrecognised persona list."),
+        };
+    }
+
+    private abstract record PersonasParse
+    {
+        public sealed record Parsed(Personas Personas) : PersonasParse;
+
+        public sealed record Invalid(string Message) : PersonasParse;
+    }
+
+    private static PersonasParse ParsePersonas(PersonaField field, string value)
+    {
+        var argument = Personas.ArgumentFor(field);
+
+        if (!value.Contains(Personas.Separator))
+            return new PersonasParse.Parsed(new Personas(field, [value]));
+
+        var values = value.Split(Personas.Separator).Select(part => part.Trim()).ToList();
+
+        if (values.Any(part => part.Length == 0))
+            return new PersonasParse.Invalid($"{argument}{value} has an empty entry. Separate names with single commas, with nothing before the first or after the last.");
+
+        var repeated = values.GroupBy(part => part, StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1).Select(group => group.Key).ToList();
+
+        if (repeated.Count > 0)
+            return new PersonasParse.Invalid($"{argument}{value} names {string.Join(", ", repeated.Select(name => $"'{name}'"))} more than once. Each user may appear once in a request.");
+
+        return new PersonasParse.Parsed(new Personas(field, values));
     }
 }

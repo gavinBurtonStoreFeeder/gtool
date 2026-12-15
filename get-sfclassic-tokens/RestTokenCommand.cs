@@ -43,6 +43,17 @@ public sealed class RestTokenCommand(
         return $"  {user.Name}: {user.Email}  account {user.AccountGuid}{internalNote}";
     }
 
+    private static IReadOnlyList<string> AccountGuidProblems(StoredUser user)
+    {
+        if (string.IsNullOrEmpty(user.AccountGuid))
+            return [$"No AccountGuid stored for '{user.Email}'. The V2 REST API sends it as client_id and rejects the request without it."];
+
+        if (!Guid.TryParse(user.AccountGuid, out _))
+            return [$"AccountGuid '{user.AccountGuid}' for '{user.Email}' is not a GUID. The provider rejects a non-GUID client_id as invalid_client."];
+
+        return [];
+    }
+
     private async Task<int> AcquireAsync(TokenArguments.Acquire request)
     {
         if (settings is not SettingsLoad<SfClassicRestApiOptions>.Loaded loaded)
@@ -53,42 +64,24 @@ public sealed class RestTokenCommand(
         if (endpoint is not EndpointChoice.Chosen chosen)
             return Fail(((EndpointChoice.Unknown)endpoint).Message);
 
-        var lookup = FindOrAddUser(_gate, consent, request.User, request.Email);
+        return await AcquireEachAsync(_gate, consent, http, request, chosen.Url, AccountGuidProblems, Form);
+    }
 
-        if (lookup is not UserLookup.Found found)
-            return Fail(((UserLookup.Missing)lookup).Message);
-
-        var user = found.User;
-
-        if (string.IsNullOrEmpty(user.AccountGuid))
-            return Fail($"No AccountGuid stored for '{user.Email}'. The V2 REST API sends it as client_id and rejects the request without it.");
-
-        if (!Guid.TryParse(user.AccountGuid, out _))
-            return Fail($"AccountGuid '{user.AccountGuid}' for '{user.Email}' is not a GUID. The provider rejects a non-GUID client_id as invalid_client.");
-
-        var signin = _gate.Approve(user, request.GrantKey);
-
-        if (signin is not Signin.Approved approved)
-            return Fail(((Signin.Refused)signin).Message);
-
-        AnnounceNewGrant(approved.Consent, user.Name);
+    private static Dictionary<string, string> Form(ReleasedPassword released)
+    {
+        var user = released.Requested.User;
 
         var form = new Dictionary<string, string>
         {
             ["grant_type"] = "password",
             ["username"] = user.Email,
-            ["password"] = approved.Password,
-            ["client_id"] = user.AccountGuid,
+            ["password"] = released.Password,
+            ["client_id"] = user.AccountGuid!,
         };
 
         if (!string.IsNullOrEmpty(user.InternalUserAccountGuid))
             form["internal_client_id"] = user.InternalUserAccountGuid;
 
-        return await TokenEndpoint.PostPasswordGrantAsync(http, chosen.Url, form) switch
-        {
-            TokenResult.Issued issued => await DeliverAsync(issued.Token, request.OutFile),
-            TokenResult.Failed failed => Fail(failed.Message),
-            _ => Fail("Unrecognised token result."),
-        };
+        return form;
     }
 }
