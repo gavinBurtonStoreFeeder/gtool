@@ -90,4 +90,17 @@ public abstract class TokenCommandBase(
     }
 
     protected virtual string Describe(StoredUser user) => $"  {user.Name}: {user.Email}";
+
+    protected void PrintEndpoints<TOptions>(SettingsLoad<TOptions> settings, Func<TOptions, TokenEndpoints> endpoints)
+    {
+        switch (settings)
+        {
+            case SettingsLoad<TOptions>.Loaded loaded:
+                endpoints(loaded.Options).Print(Output);
+                break;
+            case SettingsLoad<TOptions>.Unusable unusable:
+                Error.WriteLine($"Endpoints not listed: {unusable.Message}");
+                break;
+        }
+    }
 }

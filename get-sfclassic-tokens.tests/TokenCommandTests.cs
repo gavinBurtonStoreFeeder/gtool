@@ -20,6 +20,14 @@ public sealed class TokenArgumentsTests
         parsed.Should().Be(new TokenArguments.Acquire(null, "a@b.c", null, "dev", null, "K2"));
     }
 
+    [Fact]
+    public void ServiceParsesEnv()
+    {
+        var parsed = TokenArguments.Parse(["user=alice", "env=local"], CredentialService.Service);
+
+        parsed.Should().Be(new TokenArguments.Acquire("alice", null, null, "local", null, ""));
+    }
+
     [Theory]
     [InlineData("list")]
     [InlineData("LIST")]
@@ -66,6 +74,85 @@ public sealed class ServiceTokenCommandTests
         form["password"].Should().Be(Rig.ServicePassword);
         form["client_id"].Should().Be("sf.web.c");
         form["scope"].Should().Be("sf.web.api sf.user");
+    }
+
+    [Fact]
+    public async Task NoEnvPostsToTheDefaultEndpoint()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=alice"]);
+
+        exit.Should().Be(0);
+        rig.Handler.Requests.Should().ContainSingle().Which.Url!.ToString().Should().Be("https://auth.example.com/connect/token");
+    }
+
+    [Fact]
+    public async Task EnvLocalPostsToTheLocalEndpointWithTheSameForm()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=alice", "env=local"]);
+
+        exit.Should().Be(0);
+        var request = rig.Handler.Requests.Should().ContainSingle().Subject;
+        request.Url!.ToString().Should().Be("http://localhost:5000/connect/token");
+        request.Form["client_id"].Should().Be("sf.web.c");
+        request.Form["scope"].Should().Be("sf.web.api sf.user");
+        request.Form.Should().NotContainKey("api_key");
+    }
+
+    [Fact]
+    public async Task AnUnknownEnvFailsBeforeAnyWindowHttpCallOrDecryption()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=alice", "env=nope"]);
+
+        exit.Should().Be(1);
+        rig.Error.ToString().Should().Contain("nope").And.Contain("local").And.Contain("dev");
+        rig.Dialogs.WindowsOpened.Should().Be(0);
+        rig.Handler.Requests.Should().BeEmpty();
+        rig.Protector.UnprotectCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AnUnknownEnvForAnUnknownUserOpensNoUsersWindow()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand().RunAsync(["user=nobody", "env=nope"]);
+
+        exit.Should().Be(1);
+        rig.Dialogs.WindowsOpened.Should().Be(0);
+        rig.AssertNothingHappened();
+    }
+
+    [Fact]
+    public async Task ListShowsTheDefaultEndpointAndTheEnvironments()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand().RunAsync(["list"]);
+
+        exit.Should().Be(0);
+        rig.Output.ToString().Should().Contain("Default endpoint: https://auth.example.com/connect/token")
+            .And.Contain("local: http://localhost:5000/connect/token")
+            .And.Contain("dev: https://auth.example.com/connect/token");
+        rig.AssertNothingHappened();
+    }
+
+    [Fact]
+    public async Task ListWithUnusableSettingsStillListsUsersAndSaysWhyNoEndpointsAreShown()
+    {
+        using var rig = new Rig();
+
+        var exit = await rig.ServiceCommand(new SettingsLoad<SfClassicServiceAdapterOptions>.Unusable("settings broken")).RunAsync(["list"]);
+
+        exit.Should().Be(0);
+        rig.Output.ToString().Should().Contain("alice: alice@example.com").And.NotContain("Default endpoint");
+        rig.Error.ToString().Should().Contain("settings broken");
+        rig.AssertNothingHappened();
     }
 
     [Fact]

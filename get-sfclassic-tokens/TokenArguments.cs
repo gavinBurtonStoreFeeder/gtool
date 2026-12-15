@@ -23,7 +23,7 @@ public abstract record TokenArguments
         var command = service.CommandName();
 
         if (args.Length == 0)
-            return new Rejected($"Usage: gavin {command} user=<name> | email=<email> [grant=<key>] [--out <file>]  |  list  |  users");
+            return new Rejected($"Usage: gavin {command} user=<name> | email=<email> [env=<name>] [grant=<key>] [--out <file>]  |  list  |  users");
 
         if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
             return new ShowHelp();
@@ -46,7 +46,7 @@ public abstract record TokenArguments
                 email = arg[6..];
             else if (service == CredentialService.Service && arg.StartsWith("scope=", StringComparison.OrdinalIgnoreCase))
                 scope = arg[6..];
-            else if (service == CredentialService.Rest && arg.StartsWith("env=", StringComparison.OrdinalIgnoreCase))
+            else if (arg.StartsWith("env=", StringComparison.OrdinalIgnoreCase))
                 environment = arg[4..];
             else if (arg.StartsWith("grant=", StringComparison.OrdinalIgnoreCase))
                 grant = arg[6..];
