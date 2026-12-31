@@ -26,6 +26,11 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
             UserName TEXT NOT NULL COLLATE NOCASE,
             ExpiresUtc TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS FeedCredentials (
+            Feed TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
+            UserName TEXT NOT NULL,
+            ProtectedToken BLOB NOT NULL
+        );
         """;
 
     public static string DefaultPath => Path.Combine(
@@ -51,7 +56,7 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
 
     public IReadOnlyList<StoredUser> Users(CredentialService service)
     {
-        if (!Exists)
+        if (!Exists || service == CredentialService.NuGetFeed)
             return [];
 
         using var connection = Connect();
@@ -146,9 +151,8 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
         while (reader.Read())
         {
             var expires = ParseUtc(reader.GetString(2));
-            var service = reader.GetString(0) == CredentialService.Rest.Key() ? CredentialService.Rest : CredentialService.Service;
 
-            if (expires > nowUtc)
+            if (expires > nowUtc && CredentialServices.FromKey(reader.GetString(0)) is { } service)
                 grants.Add(new TokenGrant(service, reader.GetString(1), expires));
         }
 
@@ -180,8 +184,91 @@ public sealed class CredentialStore(string databasePath, IPasswordProtector prot
         return command.ExecuteNonQuery() > 0;
     }
 
-    private static string Table(CredentialService service) =>
-        service == CredentialService.Rest ? "RestUsers" : "ServiceUsers";
+    public StoredFeedCredential? FeedCredential(string feed)
+    {
+        if (!Exists)
+            return null;
+
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Feed, UserName FROM FeedCredentials WHERE Feed = $feed";
+        command.Parameters.AddWithValue("$feed", feed);
+
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new StoredFeedCredential(reader.GetString(0), reader.GetString(1)) : null;
+    }
+
+    public FeedCredentialLookup FeedCredentialForBuild(string feed)
+    {
+        if (!Exists)
+            return new FeedCredentialLookup.NotStored();
+
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT UserName, ProtectedToken FROM FeedCredentials WHERE Feed = $feed";
+        command.Parameters.AddWithValue("$feed", feed);
+
+        using var reader = command.ExecuteReader();
+
+        return reader.Read()
+            ? new FeedCredentialLookup.Found(reader.GetString(0), protector.Unprotect((byte[])reader[1]))
+            : new FeedCredentialLookup.NotStored();
+    }
+
+    public void SaveFeedCredential(FeedCredentialEdit edit)
+    {
+        using var connection = Connect();
+        using var transaction = connection.BeginTransaction();
+
+        byte[] protectedToken;
+
+        if (edit.Token is PasswordChange.Set { Value.Length: > 0 } set)
+        {
+            protectedToken = protector.Protect(set.Value);
+        }
+        else
+        {
+            using var read = connection.CreateCommand();
+            read.Transaction = transaction;
+            read.CommandText = "SELECT ProtectedToken FROM FeedCredentials WHERE Feed = $feed";
+            read.Parameters.AddWithValue("$feed", edit.Feed);
+
+            protectedToken = read.ExecuteScalar() as byte[]
+                ?? throw new InvalidOperationException($"There is no saved token for {edit.Feed} to keep.");
+        }
+
+        using var write = connection.CreateCommand();
+        write.Transaction = transaction;
+        write.CommandText = """
+            INSERT INTO FeedCredentials (Feed, UserName, ProtectedToken) VALUES ($feed, $user, $token)
+            ON CONFLICT(Feed) DO UPDATE SET UserName = excluded.UserName, ProtectedToken = excluded.ProtectedToken
+            """;
+        write.Parameters.AddWithValue("$feed", edit.Feed);
+        write.Parameters.AddWithValue("$user", edit.UserName.Trim());
+        write.Parameters.AddWithValue("$token", protectedToken);
+        write.ExecuteNonQuery();
+
+        transaction.Commit();
+    }
+
+    public bool RemoveFeedCredential(string feed)
+    {
+        if (!Exists)
+            return false;
+
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM FeedCredentials WHERE Feed = $feed";
+        command.Parameters.AddWithValue("$feed", feed);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static string Table(CredentialService service) => service switch
+    {
+        CredentialService.Service => "ServiceUsers",
+        CredentialService.Rest => "RestUsers",
+        _ => throw new ArgumentOutOfRangeException(nameof(service), service, "Only the token services keep users."),
+    };
 
     private static DateTime ParseUtc(string value) =>
         DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);

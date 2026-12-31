@@ -4,6 +4,7 @@ public enum CredentialService
 {
     Service,
     Rest,
+    NuGetFeed,
 }
 
 public static class CredentialServices
@@ -12,6 +13,7 @@ public static class CredentialServices
     {
         CredentialService.Service => "service",
         CredentialService.Rest => "rest",
+        CredentialService.NuGetFeed => "nuget-feed",
         _ => throw new ArgumentOutOfRangeException(nameof(service)),
     };
 
@@ -19,6 +21,7 @@ public static class CredentialServices
     {
         CredentialService.Service => "get-sfclassic-service-token",
         CredentialService.Rest => "get-sfclassic-rest-token",
+        CredentialService.NuGetFeed => "docker-build",
         _ => throw new ArgumentOutOfRangeException(nameof(service)),
     };
 
@@ -26,8 +29,30 @@ public static class CredentialServices
     {
         CredentialService.Service => "sfclassic-service",
         CredentialService.Rest => "V2 REST API",
+        CredentialService.NuGetFeed => "GitHub NuGet feed",
         _ => throw new ArgumentOutOfRangeException(nameof(service)),
     };
+
+    public static CredentialService? FromKey(string key) =>
+        Enum.GetValues<CredentialService>().Where(service => service.Key() == key).Cast<CredentialService?>().FirstOrDefault();
+}
+
+public sealed record StoredFeedCredential(string Feed, string UserName);
+
+public sealed record FeedCredentialEdit(string Feed, string UserName, PasswordChange Token);
+
+public abstract record FeedCredentialLookup
+{
+    private FeedCredentialLookup()
+    {
+    }
+
+    public sealed record Found(string UserName, string Token) : FeedCredentialLookup
+    {
+        public override string ToString() => nameof(Found);
+    }
+
+    public sealed record NotStored : FeedCredentialLookup;
 }
 
 public sealed record StoredUser(CredentialService Service, string Name, string Email, string? AccountGuid, string? InternalUserAccountGuid);

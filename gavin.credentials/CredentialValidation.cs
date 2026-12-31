@@ -49,6 +49,33 @@ public static class CredentialValidation
         return problems;
     }
 
+    public const int GitHubUserNameMaxLength = 39;
+
+    public static IReadOnlyList<FieldProblem> FeedCredential(FeedCredentialEdit edit, bool tokenAlreadyStored)
+    {
+        var problems = new List<FieldProblem>();
+        var userName = edit.UserName.Trim();
+
+        if (userName.Length == 0)
+            problems.Add(new FieldProblem("userName", "The feed needs the GitHub username the token belongs to."));
+        else if (!IsValidGitHubUserName(userName))
+            problems.Add(new FieldProblem("userName", $"A GitHub username uses only letters, digits and single hyphens, at most {GitHubUserNameMaxLength} characters."));
+
+        if (edit.Token is PasswordChange.Set { Value: var token } && token.Any(char.IsWhiteSpace))
+            problems.Add(new FieldProblem("token", "The token contains whitespace, which a GitHub token never does."));
+        else if (edit.Token.IsMissing && !tokenAlreadyStored)
+            problems.Add(new FieldProblem("token", "The feed needs a personal access token with read:packages."));
+
+        return problems;
+    }
+
+    public static bool IsValidGitHubUserName(string name) =>
+        name.Length is > 0 and <= GitHubUserNameMaxLength
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')
+        && !name.StartsWith('-')
+        && !name.EndsWith('-')
+        && !name.Contains("--");
+
     public static bool IsValidName(string name) =>
         name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 }
