@@ -25,6 +25,7 @@ dotnet build gtool.slnx
 - `gavin/` -- Host exe. Discovers and loads plugins from `plugins/*/`. Dispatches `gavin <command> [args...]` to the matching plugin.
 - `upsert-pbi/` -- Create/update ADO PBIs from HTML field files.
 - `create-branch/` -- Create a local branch off main/master with same-named remote tracking.
+- `docker-build/` -- Build a Dockerfile locally with the GitHub NuGet feed credential from the credential store, after Windows Hello approval. Build only: never pushes or runs the image.
 - `locate-prs/` -- Find PRs awaiting review, dedupe against kanban board, create cards.
 - `post-pr/` -- Post a review to a GitHub PR. Takes repo, pr number, body file path, and state.
 

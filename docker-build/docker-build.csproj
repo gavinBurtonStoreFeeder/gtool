@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Gavin.Plugins.DockerBuild</RootNamespace>
+    <PublishDir>$(MSBuildThisFileDirectory)..\Publish\plugins\docker-build\</PublishDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\gavin.sdk\gavin.sdk.csproj" />
+    <ProjectReference Include="..\gavin.credentials\gavin.credentials.csproj" />
+  </ItemGroup>
+
+</Project>
